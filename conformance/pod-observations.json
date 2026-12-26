@@ -1,0 +1,18 @@
+{
+  "fixture_sha256": "9cf6d283c658cacebb85dd6eb031d2e585f04ca8557a99ee13e40492ee9c12f3",
+  "cases": {
+    "control": {"native": "allow", "perfeng": "allow", "fleetiq": "allow"},
+    "other-uid": {"native": "allow", "perfeng": "allow", "fleetiq": "pod-context"},
+    "container-uid": {"native": "allow", "perfeng": "allow", "fleetiq": "container-context"},
+    "root-override": {"native": "deny", "perfeng": "not-run", "fleetiq": "container-context"},
+    "missing-uid": {"native": "allow", "perfeng": "nonroot-user", "fleetiq": "pod-context"},
+    "writable-root": {"native": "allow", "perfeng": "read-only-root", "fleetiq": "container-context"},
+    "sidecar": {"native": "allow", "perfeng": "allow", "fleetiq": "sidecar"},
+    "escalation": {"native": "deny", "perfeng": "not-run", "fleetiq": "container-context"},
+    "missing-seccomp": {"native": "deny", "perfeng": "not-run", "fleetiq": "pod-context"},
+    "localhost-seccomp": {"native": "allow", "perfeng": "runtime-default", "fleetiq": "pod-context"},
+    "wrong-type": {"native": "invalid", "perfeng": "not-run", "fleetiq": "invalid-schema"},
+    "truncated": {"native": "invalid", "perfeng": "not-run", "fleetiq": "invalid-document"},
+    "duplicate": {"native": "invalid", "perfeng": "not-run", "fleetiq": "invalid-document"}
+  }
+}
