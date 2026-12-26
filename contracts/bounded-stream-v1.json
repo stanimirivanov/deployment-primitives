@@ -1,0 +1,15 @@
+{
+  "version": "bounded-stream/v1",
+  "limits": [65536, 16777216, 33554432],
+  "repeat_hex": "445030322d7072697661746500ff0d0a",
+  "cases": {
+    "empty":     {"size": 0, "expected": "same_bytes"},
+    "below":     {"limit_delta": -1, "expected": "same_bytes"},
+    "exact":     {"limit_delta": 0, "expected": "same_bytes"},
+    "overflow":  {"limit_delta": 1, "expected": "too_large"},
+    "oversized": {"limit_delta": 8192, "expected": "too_large"},
+    "short":     {"size": 31, "first_read": 17, "expected": "same_bytes"},
+    "interrupted": {"size": 31, "first_read": 17, "then": "EINTR", "expected": "same_bytes"},
+    "io_error":  {"size": 31, "first_read": 17, "then": "EIO", "expected": "io_error"}
+  }
+}
