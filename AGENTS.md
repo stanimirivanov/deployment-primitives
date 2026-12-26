@@ -12,7 +12,7 @@ and forbidden effects in the owning issue. Keep one reviewable outcome per PR.
    Leave consumer adapters, policy and rollout in their owning repositories.
 3. Review the full diff and repeat these checks on the exact committed head.
    Derive the expected results independently. Verify each negative control
-   fails for the intended reason. Each test launches a separate comparator.
+   fails for the intended reason. Each comparator test launches a fresh process.
 
 ```sh
 set -eu
@@ -22,8 +22,10 @@ mkdir "$archive/source"
 tar -xf "$archive/source.tar" -C "$archive/source"
 cd "$archive/source"
 sha256sum contracts/bounded-input-v1.json
+sha256sum contracts/bounded-stream-v1.json
 python3 -I -S harness/compare.py conformance/sample.json
 python3 -I -S harness/test_compare.py -v
+python3 -I -S conformance/test_buffered.py -v
 ```
 
 Record base and head, fixture version and SHA-256 of the file as stored,
