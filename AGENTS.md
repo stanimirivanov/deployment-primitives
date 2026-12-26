@@ -23,9 +23,11 @@ tar -xf "$archive/source.tar" -C "$archive/source"
 cd "$archive/source"
 sha256sum contracts/bounded-input-v1.json
 sha256sum contracts/bounded-stream-v1.json
+sha256sum contracts/pod-policy-v1.json
 python3 -I -S harness/compare.py conformance/sample.json
 python3 -I -S harness/test_compare.py -v
 python3 -I -S conformance/test_buffered.py -v
+python3 -I -S conformance/test_pod_policy.py -v
 ```
 
 Record base and head, fixture version and SHA-256 of the file as stored,

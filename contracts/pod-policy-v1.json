@@ -1,0 +1,108 @@
+{
+  "version": "pod-policy/v1",
+  "profile": "Restricted v1.35",
+  "template": {
+    "metadata": {"labels": {"app.kubernetes.io/name": "fleetiq-edge", "app.kubernetes.io/part-of": "fleetiq"}},
+    "spec": {
+      "serviceAccountName": "fleetiq-edge",
+      "automountServiceAccountToken": false,
+      "terminationGracePeriodSeconds": 60,
+      "securityContext": {
+        "runAsNonRoot": true, "runAsUser": 10001, "runAsGroup": 10001, "fsGroup": 10001,
+        "seccompProfile": {"type": "RuntimeDefault"}
+      },
+      "containers": [{
+        "name": "edge",
+        "image": "ghcr.io/stanimirivanov/fleetiq-ui@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "imagePullPolicy": "IfNotPresent",
+        "securityContext": {
+          "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
+          "capabilities": {"drop": ["ALL"]}
+        },
+        "ports": [{"name": "http", "containerPort": 8080, "protocol": "TCP"}],
+        "resources": {"limits": {"cpu": "1", "memory": "128Mi"}, "requests": {"cpu": "100m", "memory": "64Mi"}},
+        "env": [
+          {"name": "FLEETIQ_PUBLIC_AUTHORITY", "value": "fleet.local.test"},
+          {"name": "FLEETIQ_API_UPSTREAM", "value": "fleetiq-backend:8080"}
+        ],
+        "startupProbe": {
+          "exec": {"command": ["wget", "-q", "--spider", "http://127.0.0.1:8081/ready"]},
+          "periodSeconds": 5, "timeoutSeconds": 3, "failureThreshold": 12
+        },
+        "readinessProbe": {
+          "exec": {"command": ["wget", "-q", "--spider", "http://127.0.0.1:8081/ready"]},
+          "periodSeconds": 5, "timeoutSeconds": 3
+        },
+        "livenessProbe": {
+          "exec": {"command": ["wget", "-q", "--spider", "http://127.0.0.1:8081/ready"]},
+          "periodSeconds": 10, "timeoutSeconds": 3
+        },
+        "volumeMounts": [{"name": "tmp", "mountPath": "/tmp"}]
+      }],
+      "volumes": [{"name": "tmp", "emptyDir": {"medium": "Memory", "sizeLimit": "64Mi"}}]
+    }
+  },
+  "cases": {
+    "control": {
+      "patch": [],
+      "expected": {"native": "allow", "perfeng": "allow", "fleetiq": "allow"}
+    },
+    "other-uid": {
+      "patch": [{"op": "replace", "path": "/spec/securityContext/runAsUser", "value": 10002}],
+      "expected": {"native": "allow", "perfeng": "allow", "fleetiq": "pod-context"}
+    },
+    "container-uid": {
+      "patch": [{"op": "add", "path": "/spec/containers/0/securityContext/runAsUser", "value": 10002}],
+      "expected": {"native": "allow", "perfeng": "allow", "fleetiq": "container-context"}
+    },
+    "root-override": {
+      "patch": [{"op": "add", "path": "/spec/containers/0/securityContext/runAsUser", "value": 0}],
+      "expected": {"native": "deny", "perfeng": "not-run", "fleetiq": "container-context"}
+    },
+    "missing-uid": {
+      "patch": [{"op": "remove", "path": "/spec/securityContext/runAsUser"}],
+      "expected": {"native": "allow", "perfeng": "nonroot-user", "fleetiq": "pod-context"}
+    },
+    "writable-root": {
+      "patch": [{"op": "replace", "path": "/spec/containers/0/securityContext/readOnlyRootFilesystem", "value": false}],
+      "expected": {"native": "allow", "perfeng": "read-only-root", "fleetiq": "container-context"}
+    },
+    "sidecar": {
+      "patch": [{"op": "add", "path": "/spec/containers/-", "value": {
+        "name": "helper",
+        "image": "example.invalid/helper@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "securityContext": {
+          "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
+          "capabilities": {"drop": ["ALL"]}
+        }
+      }}],
+      "expected": {"native": "allow", "perfeng": "allow", "fleetiq": "sidecar"}
+    },
+    "escalation": {
+      "patch": [{"op": "replace", "path": "/spec/containers/0/securityContext/allowPrivilegeEscalation", "value": true}],
+      "expected": {"native": "deny", "perfeng": "not-run", "fleetiq": "container-context"}
+    },
+    "missing-seccomp": {
+      "patch": [{"op": "remove", "path": "/spec/securityContext/seccompProfile"}],
+      "expected": {"native": "deny", "perfeng": "not-run", "fleetiq": "pod-context"}
+    },
+    "localhost-seccomp": {
+      "patch": [{"op": "replace", "path": "/spec/securityContext/seccompProfile", "value": {
+        "type": "Localhost", "localhostProfile": "profiles/example.json"
+      }}],
+      "expected": {"native": "allow", "perfeng": "runtime-default", "fleetiq": "pod-context"}
+    },
+    "wrong-type": {
+      "patch": [{"op": "replace", "path": "/spec/securityContext/runAsUser", "value": "10001"}],
+      "expected": {"native": "invalid", "perfeng": "not-run", "fleetiq": "invalid-schema"}
+    },
+    "truncated": {
+      "raw": "{\"spec\":",
+      "expected": {"native": "invalid", "perfeng": "not-run", "fleetiq": "invalid-document"}
+    },
+    "duplicate": {
+      "raw": "{\"spec\":{},\"spec\":{}}",
+      "expected": {"native": "invalid", "perfeng": "not-run", "fleetiq": "invalid-document"}
+    }
+  }
+}

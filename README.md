@@ -75,3 +75,18 @@ checks, error messages and any stricter acceptance rules.
 
 This separate stream fixture leaves the four-byte comparator and its JSON
 format unchanged.
+
+## Compare Pod policy decisions offline
+
+From the same archive, compare [pod-policy/v1](contracts/pod-policy-v1.json)
+with [observations from both callers](conformance/pod-observations.json).
+
+```sh
+python3 -I -S conformance/test_pod_policy.py -v
+```
+
+The two tests check the control, fixture digest, case coverage and recorded
+decisions. Change the observed FleetIQ result for `other-uid` to `allow` in
+a disposable copy to see that case fail. The tests run neither consumer.
+See [the replay and decision](conformance/pod-policy.md) for the separate
+native, preparation and workload checks and the limits of this comparison.
