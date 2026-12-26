@@ -1,0 +1,9 @@
+{
+  "version": "bounded-input/v1",
+  "cases": {
+    "exact": {"payload_hex": "41000d0a", "status": "ok"},
+    "overflow": {"status": "too_large"},
+    "below": {"payload_hex": "4100ff", "status": "ok"},
+    "empty": {"payload_hex": "", "status": "ok"}
+  }
+}
