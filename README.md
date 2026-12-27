@@ -75,6 +75,46 @@ and schema selection before rendering and enforces versions and local-only
 references. Each owner must prove refusal on substitution and recovery after
 restoring the reviewed bytes through its installed CLI.
 
+## Decode a bounded record
+
+Pass the original, bounded bytes to `strictjson.DecodeObject`. Supply positive
+limits for the whole file (including whitespace) and container depth (root
+object = 1, each nested array or object adds one, maximum 10,000). Bound the
+read first, before hashing or copying. Memory for the decoded tree depends
+on the number of values and may exceed the input size.
+
+For example, a caller requiring exactly one integer version field can use
+`encoding/json.Number` and an exact key lookup.
+
+```go
+func checkVersion(raw []byte) error {
+    obj, err := strictjson.DecodeObject(raw, strictjson.Limits{MaxBytes: 4096, MaxDepth: 8})
+    if err != nil {
+        return err
+    }
+    if len(obj) != 1 || obj["version"] != json.Number("1") {
+        return errors.New("expected version 1")
+    }
+    return nil
+}
+```
+
+The decoder requires one UTF-8 object with unique decoded names at every
+level. It returns a nil map on failure. Use `errors.Is` with `ErrLimits`,
+`ErrTooLarge`, `ErrTooDeep`, `ErrSyntax` (including invalid UTF-8 and trailing
+data), `ErrDuplicateName`, `ErrNonFinite` (`NaN`, `Infinity` or `-Infinity`)
+or `ErrObject` (a valid non-object). Errors omit input details.
+
+Objects are `map[string]any`, arrays are `[]any`. Strings and booleans retain
+their types. Use `v, present := obj[key]` to distinguish null from absence.
+Names are case-sensitive. Check all allowed fields in each exact schema.
+Numbers preserve their token text, including `1.0` and `1e1000`. The caller
+checks range and spelling before conversion. Keep the original bytes for
+digests and signatures. Decoding grants no authority to rewrite them.
+
+The [record controls](conformance/records.md) exercise historical encodings
+and owner-specific refusals without a consumer checkout.
+
 ## Compare bounded input offline
 
 From a clean source archive, build the maintainer command and run the
