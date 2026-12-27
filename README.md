@@ -66,7 +66,7 @@ func consume(ctx context.Context, root *os.Root, digest [32]byte, size int64,
   through `/proc/self/fd/<writer-fd>` and confirm both refer to the same file.
   Close the writer before executing the pinned descriptor. Never reopen the
   copy by its original pathname. See the
-  [replacement test](inputset/native_test.go). The module never launches it.
+  [replacement test](inputset/native_test.go). Verification never launches it.
 
 Infrastructure rechecks staged declarations and assets before reservation.
 Perfeng binds retained members to descriptors and separately verifies graph,
@@ -74,6 +74,78 @@ receipt, enrollment and attestation. FleetIQ checks the complete locked tool
 and schema selection before rendering and enforces versions and local-only
 references. Each owner must prove refusal on substitution and recovery after
 restoring the reviewed bytes through its installed CLI.
+
+## Run a pinned native command
+
+Only the caller can authorize execution. Keep the read-only pin above, the
+private directory, any locks and the verified inode protected through return.
+Supply literal argv including the program name. No PATH lookup, implicit
+environment, shell expansion or work-directory selection occurs.
+
+```go
+result, err := process.Run(ctx, process.Spec{
+    Executable: pin, Argv: []string{"helm", "version", "--short"},
+    Dir: workDir, Env: isolatedEnv,
+    MaxStdout: 16 << 20, MaxStderr: 16 << 20,
+    Timeout: 120 * time.Second, Cleanup: 2 * time.Second,
+})
+if err != nil {
+    return err
+}
+return verifyVersion(result.Stdout())
+```
+
+The caller supplies the version check and environment. Nil and empty
+environments are both empty. Duplicate keys fail. ExtraFiles start at fd 3
+in order, followed by the executable. Handles are borrowed. Use close-on-exec
+on unrelated descriptors. Shared file offsets and locks remain shared with
+the tool. The caller must trust it with every passed descriptor.
+
+Set MaxStdin for private input. Each limit counts bytes and zero permits
+only an empty stream. Excess input prevents launch. Run copies stdin, drains
+both outputs concurrently, discards diagnostics and buffers stdout up to its
+cap. Budget memory for input and output copies plus buffering. An incomplete
+write fails. A complete write alone cannot prove the tool consumed the data.
+Only success releases private stdout. Never log the returned bytes.
+
+### Lifetime and recovery
+
+Use Linux amd64 with procfs, clone-time pidfds and
+`pidfd_send_signal(PIDFD_SIGNAL_PROCESS_GROUP)`. Run checks for group
+signalling before launch. Each invocation starts a new session, so unrelated
+processes cannot join its group. The pidfd identifies the group even after
+the leader exits. No numeric process group ID is used to send a signal.
+Run requires trusted native tools whose descendants stay in that group,
+unchanged signal permissions, normal child and orphan reaping, responsive
+local filesystems and a working scheduler. It cannot contain a daemon that
+changes sessions or preempt a stuck kernel call during setup or execution.
+
+The earlier of the context deadline and Timeout from entry includes Cleanup.
+Both durations must be positive. Reserve less than Timeout. The work cutoff
+is the earlier deadline minus Cleanup. With no remaining work time, Run starts
+nothing. Cancellation, failure or reaching the cutoff triggers group SIGKILL.
+Cleanup gets at most the reserve and never extends the total deadline.
+Run waits for the leader and all transfers and checks for group disappearance
+even when both output pipes have already closed.
+
+Use `errors.Is` and `errors.As` because several observations can coexist.
+
+| Observation | Caller action |
+| --- | --- |
+| ErrInvalid, ErrStart, ErrStdinLimit | Check the specification, platform, tool custody and input before trying again. |
+| ErrStdoutLimit, ErrStderrLimit, ErrStdin, ErrStdout, ErrStderr | Discard the exchange. No partial payload is available. |
+| ErrTimeout or context.DeadlineExceeded | The operation or caller budget reached its work cutoff. This can precede actual context expiry. |
+| context.Canceled or an observed private cancellation cause | Stop the workflow. Match the cause without rendering it. |
+| *process.ExitError | Inspect Status.Exited and ExitStatus or Status.Signaled and Signal, including supervisor termination. |
+| ErrDescendants | The leader left members in its group. Reject its result even on exit zero. |
+| ErrCleanup | Reaping or group disappearance could not be confirmed in budget. Hold dependent work and reconcile ownership and effects. |
+
+Failure cannot reverse an effect. Keep recovery and replay decisions with the
+caller. [Offline examples](process/consumers_test.go) cover selected provider
+host observations, four FleetIQ version probes and synthetic Perfeng input.
+Perfeng CheckHost stays verification-only. Before migrating admission checks,
+the owner still needs a typed distinction between the expected denial, another
+denial and an unrelated failure. This API never releases stderr.
 
 ## Decode a bounded record
 
