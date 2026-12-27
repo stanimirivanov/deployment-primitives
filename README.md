@@ -119,6 +119,13 @@ is read, including at the root and inside arrays. Returning false stops
 decoding with `ErrNumberRejected` and a nil map. A nil check is equivalent
 to `DecodeObject`. The caller defines the numeric policy.
 
+For inputs with multiple errors, the byte cap applies first, followed by
+UTF-8 validation of the entire file. During parsing, number checks run as
+tokens arrive. Each object reports duplicate decoded names when it closes.
+An invalid value in a repeated field therefore fails before the duplicate
+check. A duplicate in a completed inner object stops parsing before later
+fields. Root shape and owner schema checks follow successful parsing.
+
 The [record controls](conformance/records.md) exercise historical encodings
 and owner-specific refusals without a consumer checkout.
 

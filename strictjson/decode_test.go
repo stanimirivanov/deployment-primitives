@@ -70,6 +70,9 @@ func TestOneObject(t *testing.T) {
 
 func TestDuplicateNames(t *testing.T) {
 	limits := strictjson.Limits{MaxBytes: 512, MaxDepth: 8}
+	refuse(t, `{"a":1,"a":}`, limits, strictjson.ErrSyntax)
+	refuse(t, `{"a":1,"a":NaN}`, limits, strictjson.ErrNonFinite)
+	refuse(t, `{"a":1,"a":[[[[[[[[]]]]]]]]}`, limits, strictjson.ErrTooDeep)
 	for _, raw := range []string{
 		`{"private":0,"private":1}`, `{"a":[{"private":0,"\u0070rivate":1}]}`,
 		`{"\ud834\udd1e":1,"𝄞":2}`, `{"":null,"":true}`,
@@ -104,6 +107,7 @@ func TestMaximumDepth(t *testing.T) {
 func FuzzDecodeObject(f *testing.F) {
 	for _, raw := range []string{
 		`{"n":1.00e+2,"nested":[null,false,"\ud834\udd1e"]}`, `{"k":1,"\u006b":2}`,
+		`{"x":1,"x":1e1000}`, `[{"x":1,"\u0078":2},1e1000]`, `{"n":1,"n":}`,
 		"{\"a\":\"\xff\"}", `{"a":[{}]}`, `{"a":NaN}`, `{} {}`, "null", "",
 	} {
 		f.Add([]byte(raw))
@@ -143,5 +147,25 @@ func TestNumberCheckBeforeShape(t *testing.T) {
 	got, err := strictjson.DecodeObjectWithNumberCheck([]byte(`{"n":1e1000,"text":"-0.00E+07"}`), limits, accept)
 	if err != nil || got["n"] != json.Number("1e1000") || got["text"] != "-0.00E+07" {
 		t.Fatalf("got %#v, %v", got, err)
+	}
+}
+
+func TestInputChecksBeforeNumberCheck(t *testing.T) {
+	raw := []byte(`{"n":1,"text":"` + "\xff" + `"}`)
+	for _, tc := range []struct {
+		maxBytes int64
+		want     error
+	}{
+		{int64(len(raw) - 1), strictjson.ErrTooLarge},
+		{int64(len(raw)), strictjson.ErrSyntax},
+	} {
+		limits := strictjson.Limits{MaxBytes: tc.maxBytes, MaxDepth: 1}
+		got, err := strictjson.DecodeObjectWithNumberCheck(raw, limits, func(json.Number) bool {
+			t.Fatal("number check ran on invalid input")
+			return false
+		})
+		if got != nil || err != tc.want {
+			t.Fatalf("got %#v, %v, want nil, %v", got, err, tc.want)
+		}
 	}
 }

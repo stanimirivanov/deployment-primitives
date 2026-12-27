@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"unicode/utf8"
 )
 
 // Limits bounds the original byte count and the number of open containers.
@@ -47,7 +48,12 @@ func DecodeObjectWithNumberCheck(raw []byte, limits Limits, accept func(json.Num
 	if int64(len(raw)) > limits.MaxBytes {
 		return nil, ErrTooLarge
 	}
-	d := jsontext.NewDecoder(bytes.NewReader(raw))
+	if !utf8.Valid(raw) {
+		return nil, ErrSyntax
+	}
+	// Check uniqueness ourselves at object close. jsontext's default check
+	// would reject a repeated name before parsing its value.
+	d := jsontext.NewDecoder(bytes.NewReader(raw), jsontext.AllowDuplicateNames(true))
 	v, err := readValue(d, raw, limits.MaxDepth, accept)
 	if err != nil {
 		return nil, err
@@ -77,21 +83,26 @@ func readValue(d *jsontext.Decoder, raw []byte, remaining int, accept func(json.
 	switch token.Kind() {
 	case '{':
 		obj := make(map[string]any)
+		duplicate := false
 		for {
 			name, err := d.ReadToken()
-			if errors.Is(err, jsontext.ErrDuplicateName) {
-				return nil, ErrDuplicateName
-			}
 			if err != nil {
 				return nil, ErrSyntax
 			}
 			if name.Kind() == '}' {
+				if duplicate {
+					return nil, ErrDuplicateName
+				}
 				return obj, nil
 			}
 			key := name.String()
 			v, err := readValue(d, raw, remaining-1, accept)
 			if err != nil {
 				return nil, err
+			}
+			if _, exists := obj[key]; exists {
+				duplicate = true
+				continue
 			}
 			obj[key] = v
 		}

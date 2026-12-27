@@ -172,6 +172,34 @@ func TestPerfengTarget(t *testing.T) {
 	}
 }
 
+func TestPerfengRefusalOrder(t *testing.T) {
+	for _, tc := range []struct{ name, raw, want string }{
+		{"invalid encoding after overflow", `{"n":1e1000,"text":"` + "\xff" + `"}`, "invalid-json"},
+		{"invalid encoding before overflow", `{"text":"` + "\xff" + `","n":1e1000}`, "invalid-json"},
+		{"invalid encoding after duplicate", `{"x":1,"x":2}` + "\xff", "invalid-json"},
+		{"syntax after overflow", `{"n":1e1000,"text":}`, "non-finite-json-number"},
+		{"syntax before overflow", `{"text":,"n":1e1000}`, "invalid-json"},
+		{"duplicate value overflows", `{"x":1,"x":1e1000}`, "non-finite-json-number"},
+		{"duplicate in root array", `[{"x":1,"x":1e1000}]`, "non-finite-json-number"},
+		{"nested duplicate literal", `{"outer":[{"x":1,"x":NaN}]}`, "non-finite-json-number"},
+		{"escaped duplicate value", `{"x":1,"\u0078":-Infinity}`, "non-finite-json-number"},
+		{"open duplicate before overflow", `{"x":1,"x":2,"other":[1e1000]}`, "non-finite-json-number"},
+		{"closed duplicate before overflow", `{"inner":{"x":1,"\u0078":2},"n":1e1000}`, "duplicate-json-field"},
+		{"overflow before duplicate", `{"n":1e1000,"inner":{"x":1,"x":2}}`, "non-finite-json-number"},
+		{"missing duplicate value", `{"n":1,"n":}`, "invalid-json"},
+		{"malformed escaped duplicate", `{"outer":[{"x":1,"\u0078":[0,]}]}`, "invalid-json"},
+		{"unclosed duplicate", `{"x":1,"x":2`, "invalid-json"},
+		{"open duplicate before syntax error", `{"n":1,"n":2,"x":}`, "invalid-json"},
+		{"closed duplicate before syntax error", `[{"x":1,"x":2},]`, "duplicate-json-field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := targetResult([]byte(tc.raw)); got != tc.want {
+				t.Fatalf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // Perfeng's parse_float rule applies throughout the document. Integer
 // tokens bypass floating-point conversion, regardless of their magnitude.
 func perfengNumber(n json.Number) bool {
