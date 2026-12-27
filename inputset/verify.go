@@ -154,7 +154,7 @@ func (s *VerifiedSet) Open(name string) (io.ReadCloser, error) {
 	if !ok {
 		return nil, fs.ErrNotExist
 	}
-	return &reader{section: io.NewSectionReader(s.file, member.offset, member.size)}, nil
+	return &reader{owner: s, section: io.NewSectionReader(s.file, member.offset, member.size)}, nil
 }
 
 // Close invalidates all views and releases the temporary storage. It is idempotent.
@@ -174,6 +174,7 @@ func (s *VerifiedSet) Close() error {
 
 type reader struct {
 	mu      sync.Mutex
+	owner   *VerifiedSet
 	section *io.SectionReader
 }
 
@@ -181,6 +182,12 @@ func (r *reader) Read(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.section == nil {
+		return 0, fs.ErrClosed
+	}
+	// SectionReader can return EOF without consulting the underlying file.
+	r.owner.mu.RLock()
+	defer r.owner.mu.RUnlock()
+	if r.owner.file == nil {
 		return 0, fs.ErrClosed
 	}
 	n, err := r.section.Read(p)
@@ -197,5 +204,6 @@ func (r *reader) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.section = nil
+	r.owner = nil
 	return nil
 }

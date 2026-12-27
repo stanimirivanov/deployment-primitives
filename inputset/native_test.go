@@ -39,6 +39,12 @@ func TestPinnedTool(t *testing.T) {
 
 	// Replace the source after verification but before the execution copy.
 	must(t, root.Rename("private", "tool"))
+	t.Run("before pin", func(t *testing.T) { runCopy(t, set, size, true) })
+	t.Run("after pin", func(t *testing.T) { runCopy(t, set, size, false) })
+	refuse(t, t.Context(), root, []inputset.Entry{entry}, limits, io.ErrUnexpectedEOF, 0)
+}
+
+func runCopy(t *testing.T, set *inputset.VerifiedSet, size int64, replaceBeforePin bool) {
 	reader, err := set.Open("tool")
 	must(t, err)
 	dir := t.TempDir()
@@ -49,13 +55,31 @@ func TestPinnedTool(t *testing.T) {
 	n, err := io.Copy(copyFile, reader)
 	must(t, err)
 	must(t, reader.Close())
-	must(t, copyFile.Close())
+	selected, err := copyFile.Stat()
+	must(t, err)
 	if n != size {
 		t.Fatal("short execution copy")
 	}
-	pinned, err := os.Open(path)
+	if replaceBeforePin {
+		// Swap in an inert file of the same size and mode, without relying on timing.
+		other := filepath.Join(dir, "other")
+		f, err := os.OpenFile(other, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0500)
+		must(t, err)
+		must(t, f.Truncate(size))
+		must(t, f.Close())
+		must(t, os.Rename(other, path))
+	}
+	// Acquire a read-only handle from the still-open writer, even if its
+	// original pathname has already been replaced. Drop write access before exec.
+	pinned, err := os.Open(fmt.Sprintf("/proc/self/fd/%d", copyFile.Fd()))
 	must(t, err)
 	defer pinned.Close()
+	actual, err := pinned.Stat()
+	must(t, err)
+	if !os.SameFile(selected, actual) {
+		t.Fatal("pinned the replacement instead of the verified execution copy")
+	}
+	must(t, copyFile.Close())
 	// Replace even the private copy's name after pinning its descriptor.
 	must(t, os.Remove(path))
 	must(t, os.WriteFile(path, []byte("replacement"), 0500))
@@ -68,7 +92,6 @@ func TestPinnedTool(t *testing.T) {
 	if string(out) != "synthetic tool v1\n" {
 		t.Fatal("unexpected native result")
 	}
-	refuse(t, t.Context(), root, []inputset.Entry{entry}, limits, io.ErrUnexpectedEOF, 0)
 }
 
 func TestAbruptExit(t *testing.T) {

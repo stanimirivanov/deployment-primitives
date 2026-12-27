@@ -179,6 +179,10 @@ func TestLifetime(t *testing.T) {
 	if _, err := a.Read(make([]byte, 1)); !errors.Is(err, fs.ErrClosed) {
 		t.Fatal(err)
 	}
+	var first [1]byte
+	if n, err := b.Read(first[:]); n != 1 || err != nil || first[0] != 'a' {
+		t.Fatal("closing one view affected another")
+	}
 	must(t, set.Close())
 	must(t, set.Close())
 	if _, err := b.Read(make([]byte, 1)); !errors.Is(err, fs.ErrClosed) {
@@ -187,6 +191,37 @@ func TestLifetime(t *testing.T) {
 	must(t, b.Close())
 	if r, err := set.Open("private"); r != nil || !errors.Is(err, fs.ErrClosed) {
 		t.Fatal("opened closed set")
+	}
+}
+
+func TestSetCloseOverridesEOF(t *testing.T) {
+	root, entries, _ := inputs(t)
+	must(t, root.WriteFile("empty", nil, 0600))
+	entries = append(entries, inputset.Entry{Name: "empty", SHA256: sha256.Sum256(nil)})
+	set, err := inputset.Verify(t.Context(), root, entries, inputset.Limits{Members: 3, Bytes: 8})
+	must(t, err)
+	defer set.Close()
+	empty, err := set.Open("empty")
+	must(t, err)
+	defer empty.Close()
+	exhausted, err := set.Open("release/tool")
+	must(t, err)
+	defer exhausted.Close()
+	data, err := io.ReadAll(exhausted)
+	must(t, err)
+	if string(data) != "abc" {
+		t.Fatal("unexpected data before close")
+	}
+	must(t, set.Close())
+	for name, r := range map[string]io.Reader{"empty": empty, "exhausted": exhausted} {
+		t.Run(name, func(t *testing.T) {
+			if n, err := r.Read(make([]byte, 1)); n != 0 || !errors.Is(err, fs.ErrClosed) {
+				t.Errorf("Read after set close returned %d, %v", n, err)
+			}
+			if data, err := io.ReadAll(r); len(data) != 0 || !errors.Is(err, fs.ErrClosed) {
+				t.Errorf("ReadAll after set close returned %d bytes, %v", len(data), err)
+			}
+		})
 	}
 }
 

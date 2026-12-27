@@ -57,11 +57,15 @@ func consume(ctx context.Context, root *os.Root, digest [32]byte, size int64,
   `bounded.ErrTooLarge`, `inputset.ErrDigest` and cancellation. A missing
   selected member confers no download permission. Report only safe labels.
 - `Open` returns independent read-only views. Finish reading and check errors
-  before dependent work. `Close` releases storage and invalidates views.
+  before dependent work. Set `Close` releases storage and invalidates every
+  view. Subsequent reads return `fs.ErrClosed` even for empty or exhausted views.
   Cancellation is cooperative between reads. It cannot interrupt a blocked
   filesystem syscall. Changes to source paths cannot change verified bytes.
-  For a native tool, copy verified bytes into a protected exclusive file,
-  pin its descriptor and execute that descriptor. See the
+  For a native tool, copy verified bytes into an exclusive file in a private
+  directory. While the writer is still open, acquire a read-only descriptor
+  through `/proc/self/fd/<writer-fd>` and confirm both refer to the same file.
+  Close the writer before executing the pinned descriptor. Never reopen the
+  copy by its original pathname. See the
   [replacement test](inputset/native_test.go). The module never launches it.
 
 Infrastructure rechecks staged declarations and assets before reservation.
