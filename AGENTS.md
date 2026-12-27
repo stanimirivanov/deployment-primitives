@@ -25,9 +25,11 @@ go list -m all
 go vet ./...
 go test -count=1 ./...
 go test -race -count=1 ./...
-CGO_ENABLED=0 go build -trimpath -o /path/to/bin/conformance ./cmd/conformance
+CGO_ENABLED=0 go build -buildvcs=false -trimpath -o /path/to/bin/conformance ./cmd/conformance
 ```
 
+Record the archived commit separately. Disabling VCS stamping prevents an
+unrelated parent repository from affecting an archive build.
 Require clean formatting and module metadata. Check file types, modes and
 dependencies. Verify each negative control fails for the intended reason.
 The installed comparison suite runs a fresh process for every observation

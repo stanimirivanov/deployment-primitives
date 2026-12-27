@@ -78,7 +78,7 @@ independently authored sample. Use an empty output directory outside the
 archive. The contract is embedded and its stored SHA-256 checked at runtime.
 
 ```text
-go build -trimpath -o /path/to/bin/conformance ./cmd/conformance
+CGO_ENABLED=0 go build -buildvcs=false -trimpath -o /path/to/bin/conformance ./cmd/conformance
 /path/to/bin/conformance conformance/sample.json
 ```
 
