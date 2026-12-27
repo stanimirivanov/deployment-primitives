@@ -1,31 +1,98 @@
 # Deployment primitives
 
-Use this repository to compare deployment behavior across projects with the
-same synthetic inputs. Start with the [intent and ownership map](INTENT.md)
-or the [decision on Python and Go](docs/adr/0001-hybrid.md).
+The Go module `github.com/stanimirivanov/deployment-primitives` lets Infrastructure,
+Perfeng and FleetIQ verify a selected set of local bytes before use. Each CLI
+supplies trusted metadata and retains its own [decisions](INTENT.md).
+[ADR 0002](docs/adr/0002-go-module.md) covers packaging and rollback.
+
+## Verify local inputs
+
+Build with Go 1.27.3 on Linux amd64. Use a trusted local filesystem with
+`/proc/self/fd` and a trusted temporary directory supporting `O_TMPFILE`.
+Budget temporary space for the set. All packages use the standard library.
+
+The owner opens the approved directory with `os.OpenRoot`, keeps it open
+through verification and closes it afterwards. Supply canonical relative
+names and SHA-256 values from an independent release record. For example,
+to consume a descriptor with a known size and an owner-selected cap:
+
+```go
+func consume(ctx context.Context, root *os.Root, digest [32]byte, size int64,
+    use func(io.Reader) error) error {
+    const capBytes = 16 << 20
+    entries := []inputset.Entry{
+        {Name: "release/asset", SHA256: digest, Size: &size, MaxBytes: capBytes},
+    }
+    set, err := inputset.Verify(ctx, root, entries, inputset.Limits{Members: 1, Bytes: capBytes})
+    if err != nil {
+        return err
+    }
+    defer set.Close()
+    asset, err := set.Open("release/asset")
+    if err != nil {
+        return err
+    }
+    defer asset.Close()
+    return use(asset)
+}
+```
+
+- A nil `Size` means only the maximum is known. A pointer to zero requires
+  empty input. The set must be nonempty. Known sizes must fit in advance.
+  The aggregate ceiling also applies to the actual total, including entries
+  of unknown length. Names must be unique UTF-8 paths without empty, dot,
+  parent, NUL or backslash components.
+- `custody.OpenRegular` anchors each open to the supplied directory. The
+  root, parents and regular file must belong to the effective user or UID 0,
+  without group or other write bits or set-ID bits. Links, special files and
+  multiply linked files fail. `File.Check` rechecks the chain and opened
+  identity after reading. A caller can impose additional rules with
+  `custody.Policy`. Owners still qualify the root, mount boundaries, locks,
+  private modes and source authority. Keep stricter checks under the owner's
+  custody throughout verification.
+- Every call reads afresh, including warm selections. One anonymous file
+  stages the bytes. A failure returns a nil set. Inspect `*inputset.Error`
+  for the zero-based index (−1 for a set error). Use `errors.Is` to distinguish
+  `fs.ErrNotExist`, `custody.ErrUnsafe`, `io.ErrUnexpectedEOF`,
+  `bounded.ErrTooLarge`, `inputset.ErrDigest` and cancellation. A missing
+  selected member confers no download permission. Report only safe labels.
+- `Open` returns independent read-only views. Finish reading and check errors
+  before dependent work. `Close` releases storage and invalidates views.
+  Cancellation is cooperative between reads. It cannot interrupt a blocked
+  filesystem syscall. Changes to source paths cannot change verified bytes.
+  For a native tool, copy verified bytes into a protected exclusive file,
+  pin its descriptor and execute that descriptor. See the
+  [replacement test](inputset/native_test.go). The module never launches it.
+
+Infrastructure rechecks staged declarations and assets before reservation.
+Perfeng binds retained members to descriptors and separately verifies graph,
+receipt, enrollment and attestation. FleetIQ checks the complete locked tool
+and schema selection before rendering and enforces versions and local-only
+references. Each owner must prove refusal on substitution and recovery after
+restoring the reviewed bytes through its installed CLI.
 
 ## Compare bounded input offline
 
-From the root of an unpacked source archive, run this command with Python 3
-and its standard library. No installation, sibling checkout, network access,
-cluster client or credentials are needed.
+From a clean source archive, build the maintainer command and run the
+independently authored sample. Use an empty output directory outside the
+archive. The contract is embedded and its stored SHA-256 checked at runtime.
 
-```sh
-python3 -I -S harness/compare.py conformance/sample.json
+```text
+go build -trimpath -o /path/to/bin/conformance ./cmd/conformance
+/path/to/bin/conformance conformance/sample.json
 ```
 
-Expect exit 0 and `bounded-input/v1: 4 cases matched`. To challenge the result,
-copy [the sample](conformance/sample.json), change `4100ff` to `4101ff` and
-pass the copy's path instead. Expect exit 1 and `below: result differs` on
-stderr. The sample is a separately written example of observations. A match
-only proves agreement with the fixture. The command never runs a reader.
+Expect exit 0 and `bounded-input/v1: 4 cases matched`. In a disposable copy
+change `4100ff` to `4101ff`. Expect exit 1, empty stdout and
+`comparison failed: below: result differs` on stderr. A match proves agreement
+with this fixture only. No installation, sibling checkout, network access,
+cluster client or credentials are needed to run it.
 
 ### bounded-input/v1
 
 [The fixture](contracts/bounded-input-v1.json) fixes the limit at four bytes.
-Each case contains `input_hex` and a hand-authored `expected` result. Decode
-each pair of lowercase hex digits as one byte. Preserve NUL, non-UTF-8 bytes
-and line endings exactly.
+Each case contains `input_hex` and a hand-authored `expected` result.
+Preserve NUL, non-UTF-8 bytes and line endings exactly.
 
 | Case | Input (hex) | Required result |
 | --- | --- | --- |
@@ -34,59 +101,30 @@ and line endings exactly.
 | `exact` | `41000d0a` | `ok` with the same four bytes |
 | `overflow` | `41000d0aff` | `too_large` with no payload field |
 
-Supply a UTF-8 JSON object with exactly `version` (`"bounded-input/v1"`) and
-`cases`. Map each case name once to its observed result. Use exactly
-`{"status":"ok","payload_hex":"..."}` with lowercase hex (empty string for
-zero bytes) or `{"status":"too_large"}`. Object order is immaterial.
+Supply a regular UTF-8 JSON file of at most 64 KiB with exactly `version`
+(`"bounded-input/v1"`) and `cases`. Map each name once to its observed result.
+Use exactly `{"status":"ok","payload_hex":"..."}` with lowercase hex (empty
+string for zero bytes) or `{"status":"too_large"}`. Object order is immaterial.
 Invalid documents, repeated keys, unsupported versions, missing or extra
 cases and differing results fail the comparison.
 
-For a real comparison, record the caller revision and command. Capture its
-results independently of the expected values. Report unsupported cases and
-local decisions separately. See [contribution and review checks](AGENTS.md)
-for archive verification and handoff.
-
-## Replay bounded streams offline
-
-Run the standard-library control for [the stream cases](contracts/bounded-stream-v1.json)
-from the same archive.
-
-```sh
-python3 -I -S conformance/test_buffered.py -v
-```
-
-Expect four passing tests. This exercises a blocking Python buffer and the
-fixture. See [the recorded caller runs](conformance/baselines.md) for what
-Infrastructure and Perfeng actually accept.
-
 ### bounded-stream/v1
 
-Run each case at each listed limit in bytes. Repeat the bytes in `repeat_hex`
-and truncate to `size` or to the limit plus `limit_delta`. Empty input produces
-immediate EOF. A nonempty short read is progress. When specified, cap the
-first raw read at `first_read` bytes and inject `then` once on the next raw
-read. EINTR interrupts without consuming bytes. EIO fails the operation.
+`go test -count=1 -run TestStreams ./conformance` exercises
+[the eight cases](contracts/bounded-stream-v1.json) at 64 KiB, 16 MiB and
+32 MiB. Repeat `repeat_hex` to `size` or the limit plus `limit_delta`.
+Apply `first_read` and inject `then` once. `bounded.Read` preserves short reads,
+retries EINTR and refuses EIO, overflow and repeated lack of progress.
+It requests at most the remaining budget plus a detection byte. Raw read-ahead
+is separate. `bounded.Copy` is for private staging only. Discard its destination
+on any failure. The caller owns the stream and decides whether empty is valid.
+See [archived caller observations](conformance/baselines.md).
 
-At the blocking stream interface, request and receive at most the limit plus
-one detection byte. Count raw read-ahead separately. Require all bytes unchanged
-for `same_bytes`, including zero bytes. Return no payload for `too_large` or
-`io_error`. No reopen or network fallback. The caller owns the stream, file
-checks, error messages and any stricter acceptance rules.
+### pod-policy/v1
 
-This separate stream fixture leaves the four-byte comparator and its JSON
-format unchanged.
-
-## Compare Pod policy decisions offline
-
-From the same archive, compare [pod-policy/v1](contracts/pod-policy-v1.json)
-with [observations from both callers](conformance/pod-observations.json).
-
-```sh
-python3 -I -S conformance/test_pod_policy.py -v
-```
-
-The two tests check the control, fixture digest, case coverage and recorded
-decisions. Change the observed FleetIQ result for `other-uid` to `allow` in
-a disposable copy to see that case fail. The tests run neither consumer.
-See [the replay and decision](conformance/pod-policy.md) for the separate
-native, preparation and workload checks and the limits of this comparison.
+`go test -count=1 -run TestPodPolicy ./conformance` compares the
+[13 expected decisions](contracts/pod-policy-v1.json) with
+[recorded observations](conformance/pod-observations.json). It checks the
+control, fixture digest, coverage and a changed FleetIQ `other-uid` verdict.
+It runs neither consumer. See [policy evidence](conformance/pod-policy.md)
+and [archive verification](AGENTS.md).
