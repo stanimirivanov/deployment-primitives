@@ -128,3 +128,20 @@ func FuzzDecodeObject(f *testing.F) {
 		}
 	})
 }
+
+func TestNumberCheckBeforeShape(t *testing.T) {
+	limits := strictjson.Limits{MaxBytes: 512, MaxDepth: 8}
+	accept := func(n json.Number) bool { return n != "-0.00E+07" }
+	for _, raw := range []string{
+		`-0.00E+07`, `[{"n":-0.00E+07}]`, `{"ok":1,"values":[1,{"n":-0.00E+07}]}`,
+	} {
+		got, err := strictjson.DecodeObjectWithNumberCheck([]byte(raw), limits, accept)
+		if got != nil || err != strictjson.ErrNumberRejected {
+			t.Fatalf("got %#v, %v, want no object and rejected number", got, err)
+		}
+	}
+	got, err := strictjson.DecodeObjectWithNumberCheck([]byte(`{"n":1e1000,"text":"-0.00E+07"}`), limits, accept)
+	if err != nil || got["n"] != json.Number("1e1000") || got["text"] != "-0.00E+07" {
+		t.Fatalf("got %#v, %v", got, err)
+	}
+}

@@ -146,12 +146,23 @@ func TestPerfengTarget(t *testing.T) {
 	for _, tc := range []struct{ raw, want string }{
 		{`{"target":{"kubeVersion":"1"}}`, "ok"},
 		{`{"target":{"kubeVersion":"1","apiVersions":[]}}`, "ok"},
+		{`{"target":{"kubeVersion":"1","apiVersions":["v1","apps/v1"]}}`, "ok"},
+		{`{"target":{"kubeVersion":"1","apiVersions":[true]}}`, "schema"},
+		{`{"target":{"kubeVersion":"1","apiVersions":["v1",""]}}`, "schema"},
+		{`{"target":{"kubeVersion":"1","apiVersions":[1.25]}}`, "schema"},
 		{`{"target":{"kubeVersion":"1","apiVersions":null}}`, "schema"},
 		{`{"target":{"kubeVersion":"1","KubeVersion":"1"}}`, "schema"},
 		{`{"target":{"kubeVersion":1}}`, "schema"},
 		{`{"target":{"kubeVersion":"1","kubeVersion":"2"}}`, "duplicate-json-field"},
 		{`{"target":{"kubeVersion":NaN}}`, "non-finite-json-number"},
 		{`{"target":{"kubeVersion":1e1000}}`, "non-finite-json-number"},
+		{`{"target":{"kubeVersion":"1","apiVersions":[1e1000]}}`, "non-finite-json-number"},
+		{`{"target":{"kubeVersion":false},"other":[{"n":-1.0E+400}]}`, "non-finite-json-number"},
+		{`1e1000`, "non-finite-json-number"},
+		{`[1e1000]`, "non-finite-json-number"},
+		{`{"target":{"kubeVersion":` + strings.Repeat("9", 400) + `}}`, "schema"},
+		{`{"target":{"kubeVersion":"1e1000"},"other":1e-1000}`, "ok"},
+		{`1.5`, "json-object-required"},
 		{`{"target":`, "invalid-json"},
 		{`[]`, "json-object-required"},
 	} {
@@ -161,14 +172,25 @@ func TestPerfengTarget(t *testing.T) {
 	}
 }
 
+// Perfeng's parse_float rule applies throughout the document. Integer
+// tokens bypass floating-point conversion, regardless of their magnitude.
+func perfengNumber(n json.Number) bool {
+	if !strings.ContainsAny(n.String(), ".eE") {
+		return true
+	}
+	_, err := n.Float64()
+	return err == nil
+}
+
 func targetResult(raw []byte) string {
-	obj, err := strictjson.DecodeObject(raw, strictjson.Limits{MaxBytes: 4096, MaxDepth: 8})
+	limits := strictjson.Limits{MaxBytes: 4096, MaxDepth: 8}
+	obj, err := strictjson.DecodeObjectWithNumberCheck(raw, limits, perfengNumber)
 	switch err {
 	case strictjson.ErrSyntax:
 		return "invalid-json"
 	case strictjson.ErrObject:
 		return "json-object-required"
-	case strictjson.ErrNonFinite:
+	case strictjson.ErrNonFinite, strictjson.ErrNumberRejected:
 		return "non-finite-json-number"
 	case strictjson.ErrDuplicateName:
 		return "duplicate-json-field"
@@ -177,17 +199,18 @@ func targetResult(raw []byte) string {
 		return "unexpected error"
 	}
 	target, _ := obj["target"].(map[string]any)
-	if n, ok := target["kubeVersion"].(json.Number); ok {
-		if _, err := n.Float64(); err != nil {
-			return "non-finite-json-number"
-		}
-	}
 	if version, ok := target["kubeVersion"].(string); !ok || version == "" {
 		return "schema"
 	}
 	if versions, present := target["apiVersions"]; present {
-		if _, ok := versions.([]any); !ok || len(target) != 2 {
+		items, ok := versions.([]any)
+		if !ok || len(target) != 2 {
 			return "schema"
+		}
+		for _, item := range items {
+			if text, ok := item.(string); !ok || text == "" {
+				return "schema"
+			}
 		}
 	} else if len(target) != 1 {
 		return "schema"

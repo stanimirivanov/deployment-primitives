@@ -112,6 +112,13 @@ Numbers preserve their token text, including `1.0` and `1e1000`. The caller
 checks range and spelling before conversion. Keep the original bytes for
 digests and signatures. Decoding grants no authority to rewrite them.
 
+When a caller must check numbers before even the root object requirement,
+use `strictjson.DecodeObjectWithNumberCheck(raw, limits, accept)`. The
+side-effect-free `func(json.Number) bool` receives each exact number as it
+is read, including at the root and inside arrays. Returning false stops
+decoding with `ErrNumberRejected` and a nil map. A nil check is equivalent
+to `DecodeObject`. The caller defines the numeric policy.
+
 The [record controls](conformance/records.md) exercise historical encodings
 and owner-specific refusals without a consumer checkout.
 

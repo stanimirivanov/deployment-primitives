@@ -17,13 +17,14 @@ type Limits struct {
 }
 
 var (
-	ErrLimits        = errors.New("invalid JSON limits")
-	ErrTooLarge      = errors.New("JSON byte limit exceeded")
-	ErrTooDeep       = errors.New("JSON depth limit exceeded")
-	ErrDuplicateName = errors.New("duplicate JSON name")
-	ErrNonFinite     = errors.New("non-finite literal in JSON")
-	ErrSyntax        = errors.New("invalid JSON")
-	ErrObject        = errors.New("expected JSON object")
+	ErrLimits         = errors.New("invalid JSON limits")
+	ErrTooLarge       = errors.New("JSON byte limit exceeded")
+	ErrTooDeep        = errors.New("JSON depth limit exceeded")
+	ErrDuplicateName  = errors.New("duplicate JSON name")
+	ErrNonFinite      = errors.New("non-finite literal in JSON")
+	ErrNumberRejected = errors.New("JSON number rejected by caller")
+	ErrSyntax         = errors.New("invalid JSON")
+	ErrObject         = errors.New("expected JSON object")
 )
 
 // DecodeObject accepts one UTF-8 object with unique names at every level.
@@ -32,6 +33,14 @@ var (
 // json.Number with their original spelling, and strings, bools and nil as usual.
 // It neither retains nor modifies raw. Keep the original bytes for evidence.
 func DecodeObject(raw []byte, limits Limits) (map[string]any, error) {
+	return DecodeObjectWithNumberCheck(raw, limits, nil)
+}
+
+// DecodeObjectWithNumberCheck applies accept to each number token as it is
+// read, before checking the root shape. A false result stops decoding with
+// ErrNumberRejected and no object. The check must be side-effect free since
+// the rest of the input may be invalid. A nil check accepts all JSON numbers.
+func DecodeObjectWithNumberCheck(raw []byte, limits Limits, accept func(json.Number) bool) (map[string]any, error) {
 	if limits.MaxBytes <= 0 || limits.MaxDepth <= 0 || limits.MaxDepth > 10000 {
 		return nil, ErrLimits
 	}
@@ -39,7 +48,7 @@ func DecodeObject(raw []byte, limits Limits) (map[string]any, error) {
 		return nil, ErrTooLarge
 	}
 	d := jsontext.NewDecoder(bytes.NewReader(raw))
-	v, err := readValue(d, raw, limits.MaxDepth)
+	v, err := readValue(d, raw, limits.MaxDepth, accept)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +62,7 @@ func DecodeObject(raw []byte, limits Limits) (map[string]any, error) {
 	return obj, nil
 }
 
-func readValue(d *jsontext.Decoder, raw []byte, remaining int) (any, error) {
+func readValue(d *jsontext.Decoder, raw []byte, remaining int, accept func(json.Number) bool) (any, error) {
 	if remaining == 0 {
 		switch d.PeekKind() {
 		case '{', '[':
@@ -80,7 +89,7 @@ func readValue(d *jsontext.Decoder, raw []byte, remaining int) (any, error) {
 				return obj, nil
 			}
 			key := name.String()
-			v, err := readValue(d, raw, remaining-1)
+			v, err := readValue(d, raw, remaining-1, accept)
 			if err != nil {
 				return nil, err
 			}
@@ -89,7 +98,7 @@ func readValue(d *jsontext.Decoder, raw []byte, remaining int) (any, error) {
 	case '[':
 		arr := []any{}
 		for d.PeekKind() != ']' {
-			v, err := readValue(d, raw, remaining-1)
+			v, err := readValue(d, raw, remaining-1, accept)
 			if err != nil {
 				return nil, err
 			}
@@ -102,7 +111,11 @@ func readValue(d *jsontext.Decoder, raw []byte, remaining int) (any, error) {
 	case '"':
 		return token.String(), nil
 	case '0':
-		return json.Number(token.String()), nil
+		n := json.Number(token.String())
+		if accept != nil && !accept(n) {
+			return nil, ErrNumberRejected
+		}
+		return n, nil
 	case 't', 'f':
 		return token.Bool(), nil
 	case 'n':
