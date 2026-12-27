@@ -1,0 +1,11 @@
+{
+    "format": "fleetiq-release-request.v1",
+    "id": "request-1",
+    "candidate": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "candidateCommit": "cccccccccccccccccccccccccccccccccccccccc",
+    "environment": "demo",
+    "clusterUid": "cluster-1",
+    "expectedCurrent": null,
+    "created": "2026-01-01T00:00:00Z",
+    "expires": "2026-01-01T00:15:00Z"
+}
