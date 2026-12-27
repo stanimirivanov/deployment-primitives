@@ -1,24 +1,21 @@
 # Intent and ownership
 
-A maintainer should be able to tell whether two deployment callers need
-the same behavior before taking on a shared dependency. Give both owners
-the same versioned examples. Make a missing observation or disagreement
-visible before either owner changes a caller.
+Three independently installed Go CLIs need the same mechanical check before
+using reviewed local assets. A maintainer can compare their observations against
+the same frozen examples. Keep caller-specific policy and authority separate.
 
 | File an issue in | Responsibility |
 | --- | --- |
-| [deployment-primitives](https://github.com/stanimirivanov/deployment-primitives/issues) | The shared maintainer owns contracts, examples, comparison failures and defects in any shared Python library or native Go tool. |
+| [deployment-primitives](https://github.com/stanimirivanov/deployment-primitives/issues) | The shared maintainer owns the Go module, byte contracts, examples, comparator and all-or-nothing snapshots. |
 | [k8s-infrastructure](https://github.com/stanimirivanov/k8s-infrastructure/issues) | The provider owns target identity, lifecycle, staged release custody, delegated operations and neutral receipts. |
 | [perfeng-deploy](https://github.com/stanimirivanov/perfeng-deploy/issues) | Perfeng owns release choice, installer stages, evidence requirements, approval and recovery. |
-| [fleetiq-deploy](https://github.com/stanimirivanov/fleetiq-deploy/issues) | FleetIQ owns its packaging, admission rules, release workflow, recovery and qualification. |
+| [fleetiq-deploy](https://github.com/stanimirivanov/fleetiq-deploy/issues) | FleetIQ owns packaging, admission rules, release workflow, recovery and qualification. |
 
 For example, zero bytes are a successful bounded input. Perfeng can still
-reject empty stage evidence. Infrastructure still verifies the file,
-descriptor and digest. A shared verdict grants no authority to open a file,
-choose a target, send or retry a write, or declare a deployment complete.
+reject empty stage evidence. Infrastructure still checks the selected release.
+FleetIQ still rejects unregistered tools. A verified set grants no authority
+to acquire a missing file, choose a target, dispatch a write or declare success.
 
-For [the bounded-read comparison](https://github.com/stanimirivanov/deployment-primitives/issues/2),
-Infrastructure checks staged release selection first. Perfeng then checks
-installed stage evidence. Each returns its revision, supported command and
-case results, separating local restrictions from stream behavior. Bring
-unexplained differences back to the shared maintainer before proposing code.
+Use [the module decision](docs/adr/0002-go-module.md) and
+[offline checks](AGENTS.md) for a shared change. Report unsupported cases,
+local restrictions and differences before proposing a rollout.

@@ -1,5 +1,7 @@
 # 0001 · Share behavior first and choose the implementation per operation
 
+**Historical.** [ADR 0002](0002-go-module.md) supersedes this packaging decision.
+
 **Decision.** Keep language-independent contracts and examples here. A
 consumer can use them while retaining its current implementation. This
 decision ships no runtime artifact.
