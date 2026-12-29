@@ -62,8 +62,7 @@ func Copy(ctx context.Context, dst io.Writer, src io.Reader, max int64) (int64, 
 		if err == io.EOF {
 			return total, ctx.Err()
 		}
-		// A wrapper can report EIO through Is even when it unwraps to EINTR.
-		if err != nil && (errors.Is(err, syscall.EIO) || !onlyInterrupts(err)) {
+		if err != nil && !onlyInterrupts(err) {
 			return total, err
 		}
 		if n == 0 {
@@ -75,10 +74,15 @@ func Copy(ctx context.Context, dst io.Writer, src io.Reader, max int64) (int64, 
 	}
 }
 
-// errors.Is matches any branch, but retrying must not hide another failure.
+// Only literal EINTR leaves prove interruption. A custom Is can report
+// additional failures invisible in the unwrap tree, even on a single branch.
 func onlyInterrupts(err error) bool {
 	for {
 		switch e := err.(type) {
+		case syscall.Errno:
+			return e == syscall.EINTR
+		case interface{ Is(error) bool }:
+			return false
 		case interface{ Unwrap() error }:
 			err = e.Unwrap()
 		case interface{ Unwrap() []error }:
@@ -90,7 +94,7 @@ func onlyInterrupts(err error) bool {
 			}
 			return len(causes) > 0
 		default:
-			return errors.Is(err, syscall.EINTR)
+			return false
 		}
 	}
 }

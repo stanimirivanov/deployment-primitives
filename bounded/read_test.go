@@ -46,6 +46,7 @@ type interruptedReader struct {
 	err    error
 	rest   io.Reader
 	closed bool
+	reads  int
 }
 
 func (r *interruptedReader) Close() error {
@@ -54,6 +55,7 @@ func (r *interruptedReader) Close() error {
 }
 
 func (r *interruptedReader) Read(p []byte) (int, error) {
+	r.reads++
 	if r.first != "" || r.err != nil {
 		first, err := r.first, r.err
 		r.first, r.err = "", nil
@@ -138,5 +140,43 @@ func TestCancelAfterPrefix(t *testing.T) {
 	n, err := bounded.Copy(ctx, abortWriter{cancel}, src, 6)
 	if n != 3 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("copied %d bytes, error %v", n, err)
+	}
+}
+
+type incomplete struct{}
+
+func (incomplete) Error() string        { return "incomplete" }
+func (incomplete) Is(target error) bool { return target == io.ErrUnexpectedEOF }
+func (incomplete) Unwrap() error        { return syscall.EINTR }
+
+type claimedInterrupt struct{}
+
+func (claimedInterrupt) Error() string        { return "claimed interruption" }
+func (claimedInterrupt) Is(target error) bool { return target == syscall.EINTR }
+
+func TestAmbiguousRead(t *testing.T) {
+	for name, failure := range map[string]error{
+		"incomplete":  incomplete{},
+		"nested":      fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", incomplete{})),
+		"first":       errors.Join(incomplete{}, syscall.EINTR),
+		"last":        errors.Join(syscall.EINTR, incomplete{}),
+		"custom leaf": claimedInterrupt{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := func() *interruptedReader {
+				return &interruptedReader{first: "{}", err: failure, rest: strings.NewReader("")}
+			}
+			r := source()
+			data, err := bounded.Read(r, 3)
+			if err != failure || data != nil || r.reads != 1 || r.closed {
+				t.Errorf("Read = %q, %v after %d reads, closed=%t", data, err, r.reads, r.closed)
+			}
+			r = source()
+			var stage bytes.Buffer
+			n, err := bounded.Copy(t.Context(), &stage, r, 3)
+			if err != failure || n != 2 || stage.String() != "{}" || r.reads != 1 || r.closed {
+				t.Errorf("Copy = %d, %v staged %q after %d reads, closed=%t", n, err, stage.String(), r.reads, r.closed)
+			}
+		})
 	}
 }
