@@ -136,6 +136,7 @@ func (b budget) check() error {
 // ErrCleanup means stop and reconcile before any dependent operation.
 func Run(ctx context.Context, spec Spec) (result Result, err error) {
 	start := time.Now()
+	validTiming := spec.Cleanup > 0 && spec.Cleanup < spec.Timeout
 	end := start.Add(spec.Timeout)
 	timeout := ErrTimeout
 	if ctx != nil {
@@ -148,8 +149,8 @@ func Run(ctx context.Context, spec Spec) (result Result, err error) {
 	defer func() {
 		e.CleanupConfirmed = !errors.Is(err, ErrCleanup)
 		now := time.Now()
-		if ctx != nil && err != ErrInvalid {
-			if !now.Before(b.cutoff) && !errors.Is(err, timeout) {
+		if ctx != nil {
+			if validTiming && !now.Before(b.cutoff) && !errors.Is(err, timeout) {
 				err = errors.Join(err, timeout)
 			}
 			if cause := interrupted(ctx); cause != nil {
@@ -163,7 +164,7 @@ func Run(ctx context.Context, spec Spec) (result Result, err error) {
 		e.Overrun = max(0, now.Sub(end))
 		result.Evidence = e
 	}()
-	if spec.input == nil {
+	if !validTiming || spec.input == nil {
 		return Result{}, ErrInvalid
 	}
 	s := request{spec, spec.input()}
@@ -202,9 +203,6 @@ func Run(ctx context.Context, spec Spec) (result Result, err error) {
 }
 
 func (s request) valid() bool {
-	if s.Cleanup <= 0 || s.Timeout <= s.Cleanup {
-		return false
-	}
 	if s.MaxStderr < 0 || s.MaxStdout < 0 || s.MaxStdin < 0 || !filepath.IsAbs(s.dir) || strings.IndexByte(s.dir, 0) >= 0 || len(s.argv) == 0 {
 		return false
 	}
