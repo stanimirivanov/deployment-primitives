@@ -5,6 +5,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
 	"encoding/binary"
@@ -195,6 +196,9 @@ func (s *staging) zip(raw []byte) error {
 		pos = int(start) + int(f.CompressedSize64)
 		sizes := local[14:26]
 		if f.Flags&8 != 0 {
+			if !clearBytes(sizes) {
+				return ErrArchive
+			}
 			if pos+12 > offset {
 				return ErrArchive
 			}
@@ -210,12 +214,19 @@ func (s *staging) zip(raw []byte) error {
 		if u32(sizes) != f.CRC32 || uint64(u32(sizes[4:])) != f.CompressedSize64 || uint64(u32(sizes[8:])) != f.UncompressedSize64 {
 			return ErrArchive
 		}
-		r, err := f.Open()
-		if err != nil {
+		// A ByteReader lets DEFLATE stop at the exact end of its stream.
+		compressed := bytes.NewReader(raw[start : int(start)+int(f.CompressedSize64)])
+		var r io.ReadCloser
+		switch f.Method {
+		case zip.Store:
+			r = io.NopCloser(compressed)
+		case zip.Deflate:
+			r = flate.NewReader(compressed)
+		default:
 			return ErrArchive
 		}
 		err = s.add(f.Name, r, int64(f.UncompressedSize64))
-		if r.Close() != nil || err != nil || crc32.ChecksumIEEE(s.files[len(s.files)-1].data) != f.CRC32 {
+		if r.Close() != nil || err != nil || compressed.Len() != 0 || crc32.ChecksumIEEE(s.files[len(s.files)-1].data) != f.CRC32 {
 			return ErrArchive
 		}
 		s.limits.Expanded -= int64(f.UncompressedSize64)

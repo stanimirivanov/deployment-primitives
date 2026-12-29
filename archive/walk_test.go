@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"github.com/stanimirivanov/deployment-primitives/archive"
 	"io"
 	"testing"
@@ -135,4 +136,29 @@ func FuzzWalk(f *testing.F) {
 			t.Fatal("partial output")
 		}
 	})
+}
+
+func TestZIPMemberFraming(t *testing.T) {
+	good := pack(t, archive.ZIP, "b", false)
+	contradictory := bytes.Clone(good)
+	binary.LittleEndian.PutUint32(contradictory[22:], 1234)
+	// Extend the declared compressed region past the end of DEFLATE.
+	dd := bytes.LastIndex(good, []byte("PK\x07\x08"))
+	cd := bytes.LastIndex(good, []byte("PK\x01\x02"))
+	tail := append(bytes.Clone(good[:dd]), 'z')
+	tail = append(tail, good[dd:]...)
+	for _, off := range []int{dd + 1 + 8, cd + 1 + 20, len(tail) - 6} {
+		binary.LittleEndian.PutUint32(tail[off:], binary.LittleEndian.Uint32(tail[off:])+1)
+	}
+	for _, raw := range [][]byte{good, contradictory, tail, good} {
+		seen := 0
+		err := archive.Walk(t.Context(), bytes.NewReader(raw), archive.Limits{Format: archive.ZIP, Compressed: 1000, Expanded: 4, Entry: 2, Members: 2}, func(string, []byte) error { seen++; return nil })
+		if bytes.Equal(raw, good) {
+			if err != nil || seen != 2 {
+				t.Fatal(err, seen)
+			}
+		} else if err == nil || seen != 0 {
+			t.Error("accepted inconsistent member framing", seen)
+		}
+	}
 }
