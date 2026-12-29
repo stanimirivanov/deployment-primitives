@@ -87,6 +87,9 @@ func main() {
 		if n != 1<<20 {
 			os.Exit(94)
 		}
+	case "refuse":
+		check(os.Stdin.Close())
+		time.Sleep(20 * time.Millisecond)
 	case "receipt":
 		n, err := io.Copy(io.Discard, os.Stdin)
 		check(err)

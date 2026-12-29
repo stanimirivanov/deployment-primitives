@@ -14,6 +14,9 @@ import (
 var child string
 
 func TestMain(m *testing.M) {
+	if os.Args[0] == "closed-stdio-supervisor" && len(os.Args) == 3 {
+		os.Exit(closedSupervisor(os.Args[1], os.Args[2]))
+	}
 	dir, err := os.MkdirTemp("", "process-test-")
 	if err != nil {
 		panic(err)
