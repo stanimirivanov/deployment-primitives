@@ -301,6 +301,168 @@ control, fixture digest, coverage and a changed FleetIQ `other-uid` verdict.
 It runs neither consumer. See [policy evidence](conformance/pod-policy.md)
 and [archive verification](AGENTS.md).
 
+## Compare target and writer evidence
+
+Call `identity.Match(expected, observed)` with two independent projections
+of the same required fields. For example, compare the registered cluster UID
+and approved writer UID with the observed namespace UID and actor UID.
+
+```go
+expected := map[string]string{"clusterUID": registeredUID, "writerUID": approvedWriterUID}
+observed := map[string]string{"clusterUID": namespaceUID, "writerUID": actorUID}
+result := identity.Match(expected, observed)
+```
+
+Include every field required by the caller, even when unavailable (use an
+empty value). A field omitted on both sides cannot be detected. Reject
+`identity.Missing` and `identity.Mismatch`. A conflicting identifier takes
+priority over incomplete evidence. Only `identity.Same` reports exact equality.
+Log only the result. Keep credentials out of the comparison.
+
+Infrastructure still verifies the daemon, endpoint, CA and registration.
+Perfeng checks the observer and each scoped writer independently for
+foundations and preparation. FleetIQ retains the original Job UID.
+Each owner verifies observation sources, accepted principals and access.
+Equality alone authorizes no action.
+
+## Observe an original single-attempt Job
+
+Pass the recorded namespace, name and UID to `kubeobserve.ObserveJob`.
+Use `WaitRollout` for the same check across a Job watch. The caller supplies
+one deadline covering every read, including FleetIQ's other checks within
+its original 15 seconds. An unbounded or expired context yields Unknown.
+The adapter must respect cancellation and block for the next update after
+the initial snapshot. Close it on return. A dropped stream yields Unknown.
+Only Pending continues the watch.
+
+The read-only adapter verifies the target and decodes a bounded batch/v1
+Job. Reject wrong kinds, malformed fields and invalid Pod UID lists with
+`ErrMalformed`. Return `ErrAbsent` only for authoritative absence. Preserve
+observed metadata independently, all conditions and Pod counts (omitted
+counts default to zero). Set UncountedPods for either outstanding list.
+A replacement is Stale. Missing identifiers and contradictory terminal
+evidence are Malformed. An indeterminate verdict condition yields Unknown.
+
+Succeeded requires Complete=True, one success and no unresolved or failed
+Pods. Failed includes FailureTarget=True, which can precede Pod shutdown.
+Neither result establishes the product effect. Infrastructure retains its
+qualification rules, Perfeng verifies independent evidence and FleetIQ
+checks watch continuity, the original Pod and its exit. No observation
+authorizes replacement, replay or another write.
+
+## Plan and recover an action
+
+Use `effects.Describe(action, selection)` with an owner-supplied ordered
+`Action.Steps` list. Give every effect its exact scope, including the
+transition or proof identity. Bind the target and all input identities in
+`Selection.Key`. Use `Cold` for a missing prerequisite download, `Warm`
+for a cache-only check and `Always` for unconditional steps. Preview reads
+`Plan.Steps()` without an adapter. Record observations independently at
+the application's execution boundaries. Compare the complete ordered
+`Trace` with `Plan.Compare`. A mismatch identifies the first differing
+index. This cannot detect an effect omitted by both the owner and recorder.
+
+For local Linux amd64 storage, all writers must agree on one stable lock
+object and protect the namespace against uncooperative changes. Use an
+absolute clean directory under root or effective-user ownership without
+links or group/other writes (root sticky ancestors allowed). Use a private
+0700 directory for confidential names. Acquire `lock.Scope{Directory: dir}`
+for directory flock or set `Name` to a persistent lock leaf. Set
+`RequireEmpty` for empty capture locks. Supply a context deadline for
+contention, then defer handle Close. Descriptors close on exec. Use only
+single-component record names distinct from all lock names. The SDK
+supports effective-user-owned single-link 0600 files. Separate group exports,
+nested reservation layouts and inherited locks need owner integration.
+
+- `durable.CreateOnce` publishes exclusively using renameat2 with
+  RENAME_NOREPLACE. `RetainIdentical` also accepts equal bytes and syncs
+  them again without replacement. Reserve `ReplaceLocked` for mutable
+  journals. Use a local filesystem supporting atomic rename and fsync.
+  A crash may leave private .stage- files. Never treat these as records.
+- `receipt.Store{Lock: h, Name: leaf}.CommitOnce(attempt, evidence)`
+  retains a version 1 JSON envelope containing the attempt and base64
+  evidence. Supply a strict JSON object up to 64 MiB and depth 128.
+  Request, target, writer and attempt ID are nonempty UTF-8 strings up
+  to 4096 bytes each. Use distinct immutable names for intent, observed
+  acknowledgement and independent proof. Owners check schema and authority.
+- On a lost reply or `durable.ErrUncertain`, reacquire the same scope if
+  needed. Call `LoadBound` with the original attempt, phase and independently
+  retained SHA-256 of exact evidence bytes. Readback proves current visibility
+  only. After matching, CommitOnce can resync identical bytes under the
+  same uninterrupted lock. On missing or conflicting evidence stop for
+  owner reconciliation. Never infer permission to repeat the operation.
+
+Infrastructure and FleetIQ own action definitions. Their reservation and
+restart rules and Perfeng's observation policy remain independent. This new
+format does not migrate existing records. Keep previous readers and original
+evidence until each owner verifies compatibility and recovery.
+
+## Classify interrupted effects
+
+Call `recovery.Classify(intent, observations)` for one effect. Project the
+original request digest, target, writer, UID and attempt into a Binding.
+Validate digest syntax, source trust and product evidence before comparison.
+For a create, independently bind the assigned UID to the original attempt.
+Leave it blank if unknown. Never copy it from the candidate being tested.
+
+Supply Accepted only for an observed acknowledgement. A lost reply can
+leave it nil. Supply Proof only for an independently observed effect.
+A saved plan, same-name root or successful Job alone cannot establish
+the applied resource, original root or committed transaction. Mark any
+gap in the required observation as Interrupted, even with partial data.
+
+- Conflicting means a known byte difference between any two records.
+- Missing means a complete intent with neither record after a completed read.
+- Inconclusive covers interruption, incomplete fields and acceptance alone.
+- Matching requires complete original intent and independent proof, plus
+  complete consistent acceptance if supplied.
+
+No result authorizes dispatch. Keep missing, conflicting and inconclusive
+evidence held for local reconciliation. Each owner retains its own checks
+and decides whether to return the original result. No storage format changes.
+
+## Verify a recorded distribution
+
+Run `go test -count=1 ./transfer ./archive ./oci ./provenance` offline.
+[The distribution test](provenance/distribution_test.go) uses synthetic Perfeng
+and FleetIQ selections, in-memory HTTP responses and recorded verifier
+outcomes. It exercises SDK composition only. Each receiver still qualifies
+its installed caller and maintained verifier independently.
+
+1. Choose one store. For HTTPS use `transfer.Fetch` with an explicit
+   context-aware RoundTripper, exact destination policy, trust settings
+   and optional origin authorization. The transport must interrupt reads
+   on close and must not add credentials or follow redirects itself.
+   Apply an outer deadline to the full operation. A local miss ends the
+   local attempt. Never infer a network source.
+2. Stage privately. `archive.Walk` accepts regular files in plain tar,
+   single-stream gzip tar or single-disk ZIP32 in local record order.
+   Use canonical UTF-8 slash paths. No directory entries, extended tar
+   headers, links, archive comments or concatenation. Budget memory for
+   input, decoded stream, staged members and metadata. Bound input reads
+   in the adapter. Visitor errors stop iteration. Discard all staging on
+   any failure, including a short write.
+3. Give `oci.VerifyGraph` the independently pinned SHA-256 descriptor in
+   policy and the observed root descriptor. Supply media allowlists by
+   role and immutable digest reads. Supported roots are OCI image manifests
+   and indexes or Docker v2 manifests and lists. An index selects exactly
+   one OS, architecture and variant and verifies every child manifest.
+   Nested indexes, embedded data and external URLs are unsupported.
+   Provide the expected artifact type when present. A referrer requires
+   its own pin and the previously verified subject inventory. Keep the
+   exact verified bytes for later use. An inventory does not secure a reread.
+4. Pass the selected subject inventory to `provenance.VerifySubject`
+   alongside independently selected repository, revision, builder and
+   validity interval. Bound proof bytes before use and bind them to the
+   selected proof layer. The caller's verifier authenticates issuer, time,
+   subject and source using its own trust configuration. The SDK returns
+   facts only. Operations owns enrollment, destination and promotion.
+   No proof, other product's approval or stale selection confers authority.
+
+On refusal retain no usable partial result. Restore the original reviewed
+inputs and repeat verification from the root. Withdraw an unadopted SDK
+candidate without changing any receiver pin.
+
 ## Compare lost replies offline
 
 Run `go test -count=1 -run LostReply ./conformance`. These two test-only
