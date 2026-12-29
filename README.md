@@ -300,3 +300,62 @@ A clean EOF alone cannot establish the expected length or digest.
 control, fixture digest, coverage and a changed FleetIQ `other-uid` verdict.
 It runs neither consumer. See [policy evidence](conformance/pod-policy.md)
 and [archive verification](AGENTS.md).
+
+## Compare lost replies offline
+
+Run `go test -count=1 -run LostReply ./conformance`. These two test-only
+callers freeze synthetic projections for [#29](https://github.com/stanimirivanov/deployment-primitives/issues/29).
+Each starts after one send with no usable reply. Each row changes one fact
+from a fixed control. Missing observation means unknown outcome. Neither
+caller has a transport, grant or progress writer. The labels stand for
+independently verified values, never input to an authorization decision.
+
+### Perfeng root
+
+[Perfeng #82](https://github.com/stanimirivanov/perfeng-deploy/issues/82) ·
+[installer](https://github.com/stanimirivanov/perfeng-deploy/blob/86703c5f98c06e094457acb0432f3071ca1033f2/src/handoff/_root_create.py#L217-L307) ·
+[Go case](conformance/lost_root_test.go)
+
+Deploy preserves the session. Operations reconciles with Infrastructure
+on enrollment or guard drift. The observer separately checks the approved
+descriptor and preview, cluster and AppProject UIDs, continuous guard,
+creator ServiceAccount reference, Application metadata and desired spec.
+The original UID witness comes from independent evidence after creation,
+never from the preview or a name lookup alone. All rows prohibit CREATE,
+adoption, replacement, sync and child writes. Keep sync held.
+
+| Observation | Next safe read | Only proposal |
+| --- | --- | --- |
+| Original UID and owner | Confirm current approval, guard, zero children and checkout namespaces, no sync operation | Recover the original rootUid with submission none |
+| Changed identity | Compare retained IDs and preview with observer and enrollment records | Stop for reconciliation |
+| Same name and spec without attribution | Read original UID witness and creator owner reference | Hold |
+| Missing observation | Repeat independent Application read in the original session | Hold |
+
+The create command can write on confirmed absence. Never use it as an
+unconditional probe. A later create needs a separate evaluation.
+
+### FleetIQ migration
+
+[FleetIQ #134](https://github.com/stanimirivanov/fleetiq-deploy/issues/134) ·
+[request](https://github.com/stanimirivanov/fleetiq-deploy/blob/95b289116c57a47e4b601997c5222a0bf6392a62/contracts/releases/request.json) ·
+[phase admission](https://github.com/stanimirivanov/fleetiq-deploy/blob/95b289116c57a47e4b601997c5222a0bf6392a62/tools/releases/phase-policy.mjs#L46-L96) ·
+[Go case](conformance/lost_migration_test.go)
+
+FleetIQ Deploy owns protected progress under the registered principal.
+This example assumes reviewed migration prerequisites. The intent label
+represents evidence linking the original transaction to the pending step,
+without prescribing a PostgreSQL column. A replacement attempt needs fresh
+approval and exclusive authority. All rows prohibit migration submission,
+progress writes, activation and receipt publication. Keep writers fenced
+and report recovery-required with missing proof on uncertainty.
+
+| Observation | Next safe read | Only proposal |
+| --- | --- | --- |
+| Attributed commit and pending migration | Recheck active request, phase prefix, ledger, fence and takeover evidence | Conditional migration completion for the original request at the observed progress version |
+| Changed identity | Compare candidate, principal, cluster, database, PVCs and phase revision with protected intent | Reject inheritance or replay |
+| Matching schema without attribution | Read transaction ledger against original intent | Hold |
+| Missing progress or observation | Reread the missing protected record or ledger | Hold |
+| Unproved takeover | Account for prior Workflow, Jobs, Pods, sessions and prepared transactions and verify database, launch and activation paths closed | Refuse takeover |
+
+Both owners still need to recognize these examples before #30. Installed
+readback, observation trust and live qualification remain with the products.
