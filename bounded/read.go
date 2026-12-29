@@ -62,7 +62,8 @@ func Copy(ctx context.Context, dst io.Writer, src io.Reader, max int64) (int64, 
 		if err == io.EOF {
 			return total, ctx.Err()
 		}
-		if err != nil && !errors.Is(err, syscall.EINTR) {
+		// A wrapper can report EIO through Is even when it unwraps to EINTR.
+		if err != nil && (errors.Is(err, syscall.EIO) || !onlyInterrupts(err)) {
 			return total, err
 		}
 		if n == 0 {
@@ -70,6 +71,26 @@ func Copy(ctx context.Context, dst io.Writer, src io.Reader, max int64) (int64, 
 			if stalls >= 100 {
 				return total, io.ErrNoProgress
 			}
+		}
+	}
+}
+
+// errors.Is matches any branch, but retrying must not hide another failure.
+func onlyInterrupts(err error) bool {
+	for {
+		switch e := err.(type) {
+		case interface{ Unwrap() error }:
+			err = e.Unwrap()
+		case interface{ Unwrap() []error }:
+			causes := e.Unwrap()
+			for _, cause := range causes {
+				if !onlyInterrupts(cause) {
+					return false
+				}
+			}
+			return len(causes) > 0
+		default:
+			return errors.Is(err, syscall.EINTR)
 		}
 	}
 }
