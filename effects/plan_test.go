@@ -52,3 +52,27 @@ func TestPreviewAgainstRecordedRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestFrozenSelection(t *testing.T) {
+	action := Action{"check", []Effect{{Read, "asset", Warm}, {Proof, "digest", Always}}}
+	selected := Selection{"asset@1", true}
+	plan, err := Describe(action, selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action.Steps[0].Scope = "other"
+	for _, trace := range []Trace{
+		{"check", Selection{"asset@1", false}, []Observation{{Read, "asset"}, {Proof, "digest"}}},
+		{"other", selected, []Observation{{Read, "asset"}, {Proof, "digest"}}},
+		{"check", selected, []Observation{{Read, "other"}, {Proof, "digest"}}},
+		{"check", selected, []Observation{{Proof, "digest"}, {Read, "asset"}}},
+		{"check", selected, []Observation{{Read, "asset"}, {Proof, "digest"}, {Proof, "digest"}}},
+	} {
+		if plan.Compare(trace) == nil {
+			t.Fatal(trace)
+		}
+	}
+	if err := plan.Compare(Trace{"check", selected, []Observation{{Read, "asset"}, {Proof, "digest"}}}); err != nil {
+		t.Fatal(err)
+	}
+}

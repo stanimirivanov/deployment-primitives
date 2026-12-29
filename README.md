@@ -300,3 +300,50 @@ A clean EOF alone cannot establish the expected length or digest.
 control, fixture digest, coverage and a changed FleetIQ `other-uid` verdict.
 It runs neither consumer. See [policy evidence](conformance/pod-policy.md)
 and [archive verification](AGENTS.md).
+
+## Plan and recover an action
+
+Use `effects.Describe(action, selection)` with an owner-supplied ordered
+`Action.Steps` list. Give every effect its exact scope, including the
+transition or proof identity. Bind the target and all input identities in
+`Selection.Key`. Use `Cold` for a missing prerequisite download, `Warm`
+for a cache-only check and `Always` for unconditional steps. Preview reads
+`Plan.Steps()` without an adapter. Record observations independently at
+the application's execution boundaries. Compare the complete ordered
+`Trace` with `Plan.Compare`. A mismatch identifies the first differing
+index. This cannot detect an effect omitted by both the owner and recorder.
+
+For local Linux amd64 storage, all writers must agree on one stable lock
+object and protect the namespace against uncooperative changes. Use an
+absolute clean directory under root or effective-user ownership without
+links or group/other writes (root sticky ancestors allowed). Use a private
+0700 directory for confidential names. Acquire `lock.Scope{Directory: dir}`
+for directory flock or set `Name` to a persistent lock leaf. Set
+`RequireEmpty` for empty capture locks. Supply a context deadline for
+contention, then defer handle Close. Descriptors close on exec. Use only
+single-component record names distinct from all lock names. The SDK
+supports effective-user-owned single-link 0600 files. Separate group exports,
+nested reservation layouts and inherited locks need owner integration.
+
+- `durable.CreateOnce` publishes exclusively using renameat2 with
+  RENAME_NOREPLACE. `RetainIdentical` also accepts equal bytes and syncs
+  them again without replacement. Reserve `ReplaceLocked` for mutable
+  journals. Use a local filesystem supporting atomic rename and fsync.
+  A crash may leave private .stage- files. Never treat these as records.
+- `receipt.Store{Lock: h, Name: leaf}.CommitOnce(attempt, evidence)`
+  retains a version 1 JSON envelope containing the attempt and base64
+  evidence. Supply a strict JSON object up to 64 MiB and depth 128.
+  Request, target, writer and attempt ID are nonempty UTF-8 strings up
+  to 4096 bytes each. Use distinct immutable names for intent, observed
+  acknowledgement and independent proof. Owners check schema and authority.
+- On a lost reply or `durable.ErrUncertain`, reacquire the same scope if
+  needed. Call `LoadBound` with the original attempt, phase and independently
+  retained SHA-256 of exact evidence bytes. Readback proves current visibility
+  only. After matching, CommitOnce can resync identical bytes under the
+  same uninterrupted lock. On missing or conflicting evidence stop for
+  owner reconciliation. Never infer permission to repeat the operation.
+
+Infrastructure and FleetIQ own action definitions. Their reservation and
+restart rules and Perfeng's observation policy remain independent. This new
+format does not migrate existing records. Keep previous readers and original
+evidence until each owner verifies compatibility and recovery.
