@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -20,6 +21,11 @@ type Source struct {
 	// Authorization applies only to the initial origin, until an origin change.
 	Authorization string
 }
+
+// Format keeps private locations and authorization out of diagnostics.
+func (Source) Format(w fmt.State, _ rune)   { fmt.Fprint(w, "[redacted source]") }
+func (Source) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
 type Limits struct {
 	Bytes     int64
 	Timeout   time.Duration

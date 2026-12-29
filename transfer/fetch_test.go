@@ -1,9 +1,13 @@
 package transfer_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"github.com/stanimirivanov/deployment-primitives/transfer"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -85,5 +89,15 @@ func TestStall(t *testing.T) {
 	case <-s:
 	default:
 		t.Fatal("body not closed")
+	}
+}
+
+func TestPrivateSource(t *testing.T) {
+	src := transfer.Source{URL: "https://origin/?private", Authorization: "private"}
+	var log bytes.Buffer
+	slog.New(slog.NewJSONHandler(&log, nil)).Info("transfer", "source", src)
+	raw, err := json.Marshal(src)
+	if err != nil || strings.Contains(fmt.Sprintf("%v %+v %#v %s %q %x", src, src, src, src, src, src)+string(raw)+log.String(), "private") {
+		t.Fatal("source details visible or encoding failed")
 	}
 }
