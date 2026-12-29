@@ -83,30 +83,37 @@ Supply literal argv including the program name. No PATH lookup, implicit
 environment, shell expansion or work-directory selection occurs.
 
 ```go
-result, err := process.Run(ctx, process.Spec{
-    Executable: pin, Argv: []string{"helm", "version", "--short"},
-    Dir: workDir, Env: isolatedEnv,
+spec := process.Spec{
+    Executable: pin,
     MaxStdout: 16 << 20, MaxStderr: 16 << 20,
     Timeout: 120 * time.Second, Cleanup: 2 * time.Second,
-})
+}
+argv := []string{"helm", "version", "--short"}
+result, err := process.Run(ctx, spec.WithInvocation(argv, workDir, isolatedEnv, nil))
 if err != nil {
     return err
 }
 return verifyVersion(result.Stdout())
 ```
 
-The caller supplies the version check and environment. Nil and empty
-environments are both empty. Duplicate keys fail. ExtraFiles start at fd 3
-in order, followed by the executable. Handles are borrowed. Use close-on-exec
-on unrelated descriptors. Shared file offsets and locks remain shared with
-the tool. The caller must trust it with every passed descriptor.
+The caller supplies the version check and environment. WithInvocation returns
+a copy that borrows argv, the absolute working directory, the environment
+and private stdin. Keep the inputs unchanged through return. Run rejects
+a missing invocation or duplicate environment keys. Nil and empty
+environments are both empty. ExtraFiles start at fd 3 in order, followed by
+the executable. Use close-on-exec on unrelated descriptors. The child shares
+open file descriptions, including offsets and flock locks. POSIX process
+locks stay with the parent. Trust the tool with every passed descriptor.
 
 Set MaxStdin for private input. Each limit counts bytes and zero permits
 only an empty stream. Excess input prevents launch. Run copies stdin, drains
 both outputs concurrently, discards diagnostics and buffers stdout up to its
 cap. Budget memory for input and output copies plus buffering. An incomplete
 write fails. A complete write alone cannot prove the tool consumed the data.
-Only success releases private stdout. Never log the returned bytes.
+Only success releases private stdout. Spec and Result keep private values
+out of formatting, including inside a caller's unexported fields where Go
+skips formatting methods. Never log the original inputs or the bytes from
+Stdout.
 
 ### Lifetime and recovery
 
@@ -120,13 +127,32 @@ unchanged signal permissions, normal child and orphan reaping, responsive
 local filesystems and a working scheduler. It cannot contain a daemon that
 changes sessions or preempt a stuck kernel call during setup or execution.
 
-The earlier of the context deadline and Timeout from entry includes Cleanup.
-Both durations must be positive. Reserve less than Timeout. The work cutoff
-is the earlier deadline minus Cleanup. With no remaining work time, Run starts
-nothing. Cancellation, failure or reaching the cutoff triggers group SIGKILL.
-Cleanup gets at most the reserve and never extends the total deadline.
-Run waits for the leader and all transfers and checks for group disappearance
-even when both output pipes have already closed.
+The cooperative budget starts at entry. The earlier of the context
+deadline and Timeout includes validation, preparation, synchronous launch,
+work and cleanup. Reserve a positive Cleanup shorter than Timeout. Run
+checks cancellation and the work cutoff (deadline minus Cleanup) just
+before submitting the launch. A refusal at this point creates no child.
+
+A permitted launch can block in the runtime or kernel and execute after
+the cutoff. Run checks again on return, even on a launch error, and after
+releasing borrowed descriptors before starting private I/O. Cancellation,
+failure or cutoff triggers SIGKILL for the owned group. Cleanup uses only
+the remaining reserve within the original deadline. Run checks leader
+status, pipe closure and group disappearance even with closed output pipes.
+A blocked operation can delay return. Qualify any stricter caller limit
+separately.
+
+Read `result.Evidence` even on failure. Elapsed measures time from entry
+through resource release. Overrun measures excess beyond the total deadline.
+Authorized records submission permission. Created, Executed and Completed
+use `process.No` for pre-submission refusal. On a submission error these
+remain `process.Unknown` because the runtime can create and reap a child
+internally. A returned PID proves creation. Completed records a terminal
+leader status, including a signal. Executed is conservatively Yes only
+with successful launch and a zero exit. Otherwise after submission it
+remains Unknown. Neither a missing marker nor a reap proves non-execution.
+CleanupConfirmed is false when cleanup remains unproved.
+On ErrCleanup the SDK can still be reaping the specific child.
 
 Use `errors.Is` and `errors.As` because several observations can coexist.
 
@@ -140,8 +166,12 @@ Use `errors.Is` and `errors.As` because several observations can coexist.
 | ErrDescendants | The leader left members in its group. Reject its result even on exit zero. |
 | ErrCleanup | Reaping or group disappearance could not be confirmed in budget. Hold dependent work and reconcile ownership and effects. |
 
-Failure cannot reverse an effect. Keep recovery and replay decisions with the
-caller. [Offline examples](process/consumers_test.go) cover selected provider
+Use this operation for qualified observations. It grants no mutation
+authority. Effectful callers own separate authorization, operation identity,
+durable intent, preconditions, submission evidence, observation and recovery.
+Reconcile an uncertain effect before retry.
+
+[Offline examples](process/consumers_test.go) cover selected provider
 host observations, four FleetIQ version probes and synthetic Perfeng input.
 Perfeng CheckHost stays verification-only. Before migrating admission checks,
 the owner still needs a typed distinction between the expected denial, another

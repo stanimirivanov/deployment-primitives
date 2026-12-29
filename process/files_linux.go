@@ -5,40 +5,6 @@ import (
 	"syscall"
 )
 
-// os.StartProcess calls File.Fd, which switches Go-created pipes to blocking
-// mode. Wrap a nonblocking descriptor in a separate File that was already
-// nonblocking at creation.
-func borrow(file *os.File) (*os.File, error) {
-	// Closing any duplicate of a regular file can drop POSIX record locks.
-	info, err := file.Stat()
-	if err != nil || info.Mode().IsRegular() {
-		return file, err
-	}
-	conn, err := file.SyscallConn()
-	if err != nil {
-		return nil, err
-	}
-	var errno syscall.Errno
-	var duplicate uintptr
-	err = conn.Control(func(fd uintptr) {
-		var flags uintptr
-		flags, _, errno = syscall.Syscall(syscall.SYS_FCNTL, fd, syscall.F_GETFL, 0)
-		if errno == 0 && flags&syscall.O_NONBLOCK != 0 {
-			duplicate, _, errno = syscall.Syscall(syscall.SYS_FCNTL, fd, syscall.F_DUPFD_CLOEXEC, 3)
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	if errno != 0 {
-		return nil, errno
-	}
-	if duplicate != 0 {
-		return os.NewFile(duplicate, "extra"), nil
-	}
-	return file, nil
-}
-
 func readOnly(f *os.File) bool {
 	conn, err := f.SyscallConn()
 	if err != nil {
@@ -50,4 +16,25 @@ func readOnly(f *os.File) bool {
 		ok = errno == 0 && flags&syscall.O_ACCMODE == syscall.O_RDONLY
 	})
 	return err == nil && ok
+}
+
+// Keep each borrowed fd valid across ForkExec. File.Fd can change blocking
+// mode and closing a duplicate can release POSIX locks, including on a FIFO.
+// Only the child should duplicate these handles.
+func withFiles(files []*os.File, fds []uintptr, launch func([]uintptr) error) error {
+	if len(files) == 0 {
+		return launch(fds)
+	}
+	conn, err := files[0].SyscallConn()
+	if err != nil {
+		return ErrStart
+	}
+	var result error
+	err = conn.Control(func(fd uintptr) {
+		result = withFiles(files[1:], append(fds, fd), launch)
+	})
+	if err != nil {
+		return ErrStart
+	}
+	return result
 }

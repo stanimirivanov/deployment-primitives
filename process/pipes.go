@@ -43,10 +43,10 @@ type transfer struct {
 	err    error
 }
 
-func (p *pipes) exchange(s Spec) <-chan transfer {
+func (p *pipes) exchange(stdin []byte, maxStdout, maxStderr int64) <-chan transfer {
 	done := make(chan transfer, 3)
 	go func() {
-		_, err := p.input.writer.Write(s.Stdin)
+		_, err := p.input.writer.Write(stdin)
 		p.input.writer.Close()
 		if err != nil {
 			err = ErrStdin
@@ -54,12 +54,12 @@ func (p *pipes) exchange(s Spec) <-chan transfer {
 		done <- transfer{err: err}
 	}()
 	go func() {
-		data, err := bounded.Read(p.output.reader, s.MaxStdout)
+		data, err := bounded.Read(p.output.reader, maxStdout)
 		p.output.reader.Close()
 		done <- transfer{data, streamError(err, ErrStdoutLimit, ErrStdout)}
 	}()
 	go func() {
-		_, err := bounded.Copy(context.Background(), io.Discard, p.diagnostic.reader, s.MaxStderr)
+		_, err := bounded.Copy(context.Background(), io.Discard, p.diagnostic.reader, maxStderr)
 		p.diagnostic.reader.Close()
 		done <- transfer{err: streamError(err, ErrStderrLimit, ErrStderr)}
 	}()

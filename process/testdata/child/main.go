@@ -87,6 +87,12 @@ func main() {
 		if n != 1<<20 {
 			os.Exit(94)
 		}
+	case "receipt":
+		n, err := io.Copy(io.Discard, os.Stdin)
+		check(err)
+		if n > 0 {
+			check(os.WriteFile("received", nil, 0600))
+		}
 	case "echo":
 		_, err := io.Copy(os.Stdout, os.Stdin)
 		check(err)

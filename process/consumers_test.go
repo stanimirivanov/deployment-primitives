@@ -20,7 +20,7 @@ func TestHostObservations(t *testing.T) {
 	s.Timeout, s.MaxStdout, s.MaxStderr = 8*time.Second, 1<<20, 256<<10
 	run := func() string {
 		t.Helper()
-		result, err := process.Run(t.Context(), s)
+		result, err := process.Run(t.Context(), s.WithInvocation(s.Argv, s.Dir, s.Env, s.Stdin))
 		must(t, err)
 		private(t, result)
 		return strings.TrimSpace(string(result.Stdout()))
@@ -73,7 +73,7 @@ func TestVerifierVersions(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(s.Dir, "mismatch"), nil, 0600))
 		}
 		s.Argv = append([]string{filepath.Join(root, test.name)}, test.args...)
-		result, err := process.Run(t.Context(), s)
+		result, err := process.Run(t.Context(), s.WithInvocation(s.Argv, s.Dir, s.Env, s.Stdin))
 		must(t, err)
 		if regexp.MustCompile(test.pattern).MatchString(strings.TrimSpace(string(result.Stdout()))) != test.accept {
 			t.Fatalf("%s version verdict changed", test.name)
@@ -89,9 +89,9 @@ func TestPrivateProbe(t *testing.T) {
 	s.Env = []string{"PATH=/nonexistent", "HOME=/nonexistent", "LANG=C"}
 	s.Stdin = []byte(`{"spec":{"resourceAttributes":{"name":"synthetic-private-42"}}}`)
 	s.MaxStdin = 1024
-	result, err := process.Run(t.Context(), s)
+	result, err := process.Run(t.Context(), s.WithInvocation(s.Argv, s.Dir, s.Env, s.Stdin))
 	must(t, err)
-	private(t, s, result)
+	private(t, s.spec(), result)
 	if string(result.Stdout()) != string(s.Stdin) {
 		t.Fatal("probe input changed")
 	}
