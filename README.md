@@ -9,7 +9,7 @@ supplies trusted metadata and retains its own [decisions](INTENT.md).
 
 Build with Go 1.27.3 on Linux amd64. Use a trusted local filesystem with
 `/proc/self/fd` and a trusted temporary directory supporting `O_TMPFILE`.
-Budget temporary space for the set. All packages use the standard library.
+Budget temporary space for the set. Manifest parsing also uses go.yaml.in/yaml/v3 v3.0.6.
 
 The owner opens the approved directory with `os.OpenRoot`, keeps it open
 through verification and closes it afterwards. Supply canonical relative
@@ -230,6 +230,52 @@ fields. Root shape and owner schema checks follow successful parsing.
 
 The [record controls](conformance/records.md) exercise historical encodings
 and owner-specific refusals without a consumer checkout.
+
+## Render a checked local inventory
+
+Use `manifest.RenderChecked(ctx, tools, inputs, profile)` once per reviewed
+render selection. Supply a trusted root and independent `inputset.Entry`
+pins for the selected renderer, kubeconform and exactly one standalone JSON
+schema per expected API version and kind. The owner binds these pins to
+the engine and Kubernetes version. Keep all borrowed inputs stable during
+the call. Use a private, trusted executable temporary filesystem. As with
+`process.Run`, use reviewed native binaries in an offline environment.
+The SDK provides no sandbox for untrusted code.
+
+- Use engine `helm` for one trusted, deterministic template in a generated
+  v2 chart and release named `checked`. Use `kustomize` for a stream of
+  local resources in a generated composition. No arbitrary chart trees,
+  dependencies, plugin options, remote loaders or overlays. Keep values,
+  overlays, lint and product-specific restrictions with the receiver.
+- Set Kubernetes to a three-part version and Expected to a nonempty exact
+  inventory of API version, kind, literal namespace and name. Omit the
+  namespace for an absent field. No defaulting or discovery. Duplicate,
+  missing, extra and List resources fail the whole call.
+- Budget the verified set separately with Limits. MaxBytes caps input,
+  each command stream and total canonical output. Timeout covers the
+  selection and child calls, with Cleanup reserved by each process inside
+  the remaining deadline. Local file I/O and decoding are synchronous.
+  Reconcile any process.ErrCleanup before further work.
+- Supply UTF-8 YAML with unique string keys, strings, decimal integers
+  up to 15 characters, true, false and null. Quote ambiguous strings.
+  Anchors, aliases, explicit tags, empty documents, plugin annotations and
+  external schema references fail closed. Use fragment references only.
+- Each returned Document holds the SHA-256 Digest of its private JSON()
+  bytes, checked alone with strict local kubeconform. Documents sort by
+  the four identity fields above. Preserve the target version, profile and
+  pin record alongside this inventory. Treat the result as private.
+  Require independent policy approval for these same bytes. In particular
+  a schema pass cannot override any [pod refusal](#pod-policyv1).
+  FleetIQ preview, Perfeng preparation and Infrastructure asset owners
+  retain admission, compatibility and rollout decisions.
+
+For the additional Linux amd64 native control, set MANIFEST_NATIVE_ROOT
+to a prepared directory containing helm 4.3.1, kustomize 5.8.3,
+kubeconform 0.8.0 and schemas/namespace_v1.json from FleetIQ 95b2891.
+Run `go test -count=1 -v ./manifest` and require both TestLockedNative
+subtests to pass. Without this input only the synthetic checks run.
+No consumer adoption follows from these controls. On failure discard the
+inventory and retain the prior reviewed selection.
 
 ## Compare bounded input offline
 
