@@ -82,7 +82,7 @@ var (
 	nameRE  = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 	apiRE   = regexp.MustCompile(`^([a-z0-9.-]+/)?v[0-9]+((alpha|beta)[0-9]+)?$`)
 	kindRE  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
-	legacy  = regexp.MustCompile(`(?i)^(y|yes|n|no|on|off|true|false|null|~)$`)
+	legacy  = regexp.MustCompile(`(?i)^(y|yes|n|no|on|off|true|false|null|~|[-+]?[0-9_]+(:[0-5]?[0-9])+(\.[0-9_]*)?)$`)
 	integer = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
 )
 
@@ -91,8 +91,23 @@ func valid(id Identity) bool {
 }
 
 func parse(raw []byte, remaining int64) (Documents, error) {
-	if !utf8.Valid(raw) {
+	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	if !utf8.Valid(raw) || bytes.ContainsAny(raw, "\x00\r\u0085\u2028\u2029\ufeff") {
 		return nil, ErrDocuments
+	}
+	// yaml.v3 drops the non-specific ! tag from Node.Style. Index token
+	// starts in rune columns so a quoted exclamation mark remains data.
+	tags := make(map[position]bool)
+	line, col := 1, 1
+	for _, r := range string(raw) {
+		if r == '!' {
+			tags[position{line, col}] = true
+		}
+		col++
+		if r == '\n' {
+			line++
+			col = 1
+		}
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var docs Documents
@@ -102,7 +117,7 @@ func parse(raw []byte, remaining int64) (Documents, error) {
 		if err == io.EOF && len(docs) > 0 {
 			return docs, nil
 		}
-		if err != nil || len(n.Content) != 1 || !unambiguous(n.Content[0], 0) {
+		if err != nil || len(n.Content) != 1 || !unambiguous(n.Content[0], 0, tags) {
 			return nil, ErrDocuments
 		}
 		var obj map[string]any
@@ -136,8 +151,10 @@ func parse(raw []byte, remaining int64) (Documents, error) {
 	}
 }
 
-func unambiguous(n *yaml.Node, depth int) bool {
-	if depth > 128 || n.Anchor != "" || n.Style&yaml.TaggedStyle != 0 {
+type position struct{ line, col int }
+
+func unambiguous(n *yaml.Node, depth int, tags map[position]bool) bool {
+	if tags[position{n.Line, n.Column}] || depth > 128 || n.Anchor != "" || n.Style&yaml.TaggedStyle != 0 {
 		return false
 	}
 	switch n.Kind {
@@ -146,7 +163,7 @@ func unambiguous(n *yaml.Node, depth int) bool {
 			if n.Kind == yaml.MappingNode && i%2 == 0 && c.Tag != "!!str" {
 				return false
 			}
-			if !unambiguous(c, depth+1) {
+			if !unambiguous(c, depth+1, tags) {
 				return false
 			}
 		}

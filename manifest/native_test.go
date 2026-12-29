@@ -4,13 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"github.com/stanimirivanov/deployment-primitives/process"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stanimirivanov/deployment-primitives/inputset"
 	"github.com/stanimirivanov/deployment-primitives/manifest"
+	"github.com/stanimirivanov/deployment-primitives/process"
 )
 
 const namespace = "apiVersion: v1\nkind: Namespace\nmetadata: {name: demo}\n"
@@ -47,6 +48,15 @@ func TestLockedNative(t *testing.T) {
 			tools := manifest.Toolset{Root: root, Renderer: entry(engine, pin), Kubeconform: entry("kubeconform", "457722b36e98d7bdbc91525e594951ef5d7ea3a29da2d13b9b28a2fb8a5097b7"),
 				Schemas: map[manifest.Type]inputset.Entry{{APIVersion: "v1", Kind: "Namespace"}: entry("schemas/namespace_v1.json", "324fae677b98d1a6d54340db0c334d053e8ffbafceb3f73326e41de2610d5843")}, Limits: inputset.Limits{Members: 3, Bytes: 512 << 20}}
 
+			annotation := func(value string) []byte {
+				return []byte(strings.Replace(namespace, "name: demo", "name: demo, annotations: {foo: "+value+"}", 1))
+			}
+			if got, e := manifest.RenderChecked(t.Context(), tools, annotation("! text"), profile(engine)); !errors.Is(e, manifest.ErrDocuments) || got != nil {
+				t.Fatalf("explicit tag: %v", e)
+			}
+			if _, e := manifest.RenderChecked(t.Context(), tools, annotation("'!'"), profile(engine)); e != nil {
+				t.Fatalf("quoted: %v", e)
+			}
 			bad := namespace + "unknownField: true\n"
 			var exit *process.ExitError
 			if got, e := manifest.RenderChecked(t.Context(), tools, []byte(bad), profile(engine)); !errors.As(e, &exit) || exit.Status.ExitStatus() != 1 || got != nil {

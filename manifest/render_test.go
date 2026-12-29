@@ -104,11 +104,23 @@ func TestRenderChecked(t *testing.T) {
 	check(namespace, manifest.ErrProfile)
 	p.Engine = "kustomize"
 	for _, input := range []string{
-		namespace + "spec: [", namespace + "metadata: {}\n", namespace + "value: on\n", namespace + "value: &a 1\nother: *a\n", namespace + "value: 0123\n", namespace + "value: {1: abc}\n", namespace + "value: !!str 1\n", namespace + "---\n", strings.Replace(namespace, "Namespace", "Kustomization", 1), strings.Replace(namespace, "name: demo", "name: demo, annotations: {config.kubernetes.io/function: plugin}", 1),
+		namespace + "value: 12:34:56\n", namespace + "value: !<%21> {}\n",
+		namespace + "value: ! 123\n",
+		namespace + "value: {label: é, other: ! text}\n",
+		namespace + "spec: [",
+		namespace + "metadata: {}\n",
+		namespace + "value: on\n",
+		namespace + "value: &a 1\nother: *a\n",
+		namespace + "value: 0123\n",
+		namespace + "value: {1: abc}\n",
+		namespace + "value: !!str 1\n",
+		namespace + "---\n",
+		strings.Replace(namespace, "Namespace", "Kustomization", 1), strings.Replace(namespace, "name: demo", "name: demo, annotations: {config.kubernetes.io/function: plugin}", 1),
 	} {
 		check(input, manifest.ErrDocuments)
 	}
 	p.Engine = "helm"
+	check(namespace+"value: ['123', '!']\n", nil)
 	check(namespace+"---\n"+namespace, manifest.ErrInventory)
 	check(namespace+"---\n"+strings.Replace(namespace, "demo", "extra", 1), manifest.ErrInventory)
 	check(namespace+"extra: skip-demo\n", manifest.ErrValidation)
