@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"strings"
@@ -41,25 +42,72 @@ func TestRead(t *testing.T) {
 }
 
 type interruptedReader struct {
-	first string
-	err   error
-	rest  io.Reader
+	first  string
+	err    error
+	rest   io.Reader
+	closed bool
+}
+
+func (r *interruptedReader) Close() error {
+	r.closed = true
+	return nil
 }
 
 func (r *interruptedReader) Read(p []byte) (int, error) {
-	if r.err != nil {
-		err := r.err
-		r.err = nil
-		return copy(p, r.first), err
+	if r.first != "" || r.err != nil {
+		first, err := r.first, r.err
+		r.first, r.err = "", nil
+		return copy(p, first), err
 	}
 	return r.rest.Read(p)
 }
 
-func TestReadJoinedFailure(t *testing.T) {
-	src := &interruptedReader{"abc", errors.Join(syscall.EINTR, syscall.EIO), strings.NewReader("")}
-	data, err := bounded.Read(src, 3)
-	if data != nil || !errors.Is(err, syscall.EIO) {
-		t.Fatalf("Read = %q, %v; want nil, EIO", data, err)
+func TestInterruptedReads(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		wantErr error
+	}{
+		{"joined", errors.Join(syscall.EINTR, syscall.EIO), syscall.EIO},
+		{"reversed", errors.Join(syscall.EIO, syscall.EINTR), syscall.EIO},
+		{"wrapped join", fmt.Errorf("read: %w", errors.Join(syscall.EINTR, syscall.EIO)), syscall.EIO},
+		{"failure alone", syscall.EIO, syscall.EIO},
+		{"bare", syscall.EINTR, nil},
+		{"wrapped", fmt.Errorf("read: %w", syscall.EINTR), nil},
+		{"interruptions only", errors.Join(syscall.EINTR, syscall.EINTR), nil},
+		{"restored", nil, nil},
+	} {
+		for _, prefix := range []string{"", "a", "abc"} {
+			t.Run(fmt.Sprintf("%s/%d bytes", tc.name, len(prefix)), func(t *testing.T) {
+				newSource := func() *interruptedReader {
+					return &interruptedReader{first: prefix, err: tc.err, rest: strings.NewReader("abc"[len(prefix):])}
+				}
+				src := newSource()
+				data, err := bounded.Read(src, 3)
+				if !errors.Is(err, tc.wantErr) || src.closed {
+					t.Fatalf("Read error = %v, want %v; closed = %t", err, tc.wantErr, src.closed)
+				}
+				wantStage := "abc"
+				if tc.wantErr != nil {
+					wantStage = prefix
+					if data != nil {
+						t.Fatalf("Read returned %q on failure", data)
+					}
+				} else if string(data) != "abc" {
+					t.Fatalf("Read = %q, want abc", data)
+				}
+
+				src = newSource()
+				var stage bytes.Buffer
+				n, err := bounded.Copy(t.Context(), &stage, src, 3)
+				if !errors.Is(err, tc.wantErr) || src.closed {
+					t.Fatalf("Copy error = %v, want %v; closed = %t", err, tc.wantErr, src.closed)
+				}
+				if n != int64(len(wantStage)) || stage.String() != wantStage {
+					t.Fatalf("Copy staged %d bytes %q, want %q", n, stage.String(), wantStage)
+				}
+			})
+		}
 	}
 }
 
