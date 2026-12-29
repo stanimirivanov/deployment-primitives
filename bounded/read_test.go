@@ -13,6 +13,7 @@ import (
 	"testing/iotest"
 
 	"github.com/stanimirivanov/deployment-primitives/bounded"
+	"github.com/stanimirivanov/deployment-primitives/strictjson"
 )
 
 func TestRead(t *testing.T) {
@@ -46,6 +47,7 @@ type interruptedReader struct {
 	err    error
 	rest   io.Reader
 	closed bool
+	reads  int
 }
 
 func (r *interruptedReader) Close() error {
@@ -54,6 +56,7 @@ func (r *interruptedReader) Close() error {
 }
 
 func (r *interruptedReader) Read(p []byte) (int, error) {
+	r.reads++
 	if r.first != "" || r.err != nil {
 		first, err := r.first, r.err
 		r.first, r.err = "", nil
@@ -138,5 +141,84 @@ func TestCancelAfterPrefix(t *testing.T) {
 	n, err := bounded.Copy(ctx, abortWriter{cancel}, src, 6)
 	if n != 3 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("copied %d bytes, error %v", n, err)
+	}
+}
+
+type incomplete struct{}
+
+func (incomplete) Error() string        { return "incomplete" }
+func (incomplete) Is(target error) bool { return target == io.ErrUnexpectedEOF }
+func (incomplete) Unwrap() error        { return syscall.EINTR }
+
+type claimedInterrupt struct{}
+
+func (claimedInterrupt) Error() string        { return "claimed interruption" }
+func (claimedInterrupt) Is(target error) bool { return target == syscall.EINTR }
+
+func TestAmbiguousRead(t *testing.T) {
+	for name, failure := range map[string]error{
+		"incomplete":  incomplete{},
+		"nested":      fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", incomplete{})),
+		"first":       errors.Join(incomplete{}, syscall.EINTR),
+		"last":        errors.Join(syscall.EINTR, incomplete{}),
+		"custom leaf": claimedInterrupt{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := func() *interruptedReader {
+				return &interruptedReader{first: "{}", err: failure, rest: strings.NewReader("")}
+			}
+			r := source()
+			data, err := bounded.Read(r, 3)
+			if err != failure || data != nil || r.reads != 1 || r.closed {
+				t.Errorf("Read = %q, %v after %d reads, closed=%t", data, err, r.reads, r.closed)
+			}
+			r = source()
+			var stage bytes.Buffer
+			n, err := bounded.Copy(t.Context(), &stage, r, 3)
+			if err != failure || n != 2 || stage.String() != "{}" || r.reads != 1 || r.closed {
+				t.Errorf("Copy = %d, %v staged %q after %d reads, closed=%t", n, err, stage.String(), r.reads, r.closed)
+			}
+		})
+	}
+}
+
+func TestUseOnlyAfterAcquisition(t *testing.T) {
+	for _, api := range []string{"Read", "Copy"} {
+		t.Run(api, func(t *testing.T) {
+			uses := 0
+			acquire := func(src io.Reader) error {
+				var raw []byte
+				if api == "Read" {
+					data, err := bounded.Read(src, 3)
+					if err != nil {
+						return err
+					}
+					raw = data
+				} else {
+					var stage bytes.Buffer
+					if _, err := bounded.Copy(t.Context(), &stage, src, 3); err != nil {
+						return err
+					}
+					raw = stage.Bytes()
+				}
+				_, err := strictjson.DecodeObject(raw, strictjson.Limits{MaxBytes: 3, MaxDepth: 1})
+				if err == nil {
+					uses++
+				}
+				return err
+			}
+			if err := acquire(strings.NewReader("{}\n")); err != nil || uses != 1 {
+				t.Fatalf("complete: %v, uses=%d", err, uses)
+			}
+			bad := &interruptedReader{first: "{}", err: incomplete{}, rest: strings.NewReader("")}
+			if err := acquire(bad); !errors.Is(err, io.ErrUnexpectedEOF) || uses != 1 {
+				t.Fatalf("incomplete: %v, uses=%d", err, uses)
+			}
+			retry := errors.Join(syscall.EINTR, fmt.Errorf("read: %w", syscall.EINTR))
+			good := &interruptedReader{first: "{}", err: retry, rest: strings.NewReader("\n")}
+			if err := acquire(good); err != nil || uses != 2 || good.reads != 3 {
+				t.Fatalf("restored: %v, uses=%d, reads=%d", err, uses, good.reads)
+			}
+		})
 	}
 }
