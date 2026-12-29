@@ -396,3 +396,27 @@ Infrastructure and FleetIQ own action definitions. Their reservation and
 restart rules and Perfeng's observation policy remain independent. This new
 format does not migrate existing records. Keep previous readers and original
 evidence until each owner verifies compatibility and recovery.
+
+## Classify interrupted effects
+
+Call `recovery.Classify(intent, observations)` for one effect. Project the
+original request digest, target, writer, UID and attempt into a Binding.
+Validate digest syntax, source trust and product evidence before comparison.
+For a create, independently bind the assigned UID to the original attempt.
+Leave it blank if unknown. Never copy it from the candidate being tested.
+
+Supply Accepted only for an observed acknowledgement. A lost reply can
+leave it nil. Supply Proof only for an independently observed effect.
+A saved plan, same-name root or successful Job alone cannot establish
+the applied resource, original root or committed transaction. Mark any
+gap in the required observation as Interrupted, even with partial data.
+
+- Conflicting means a known byte difference between any two records.
+- Missing means a complete intent with neither record after a completed read.
+- Inconclusive covers interruption, incomplete fields and acceptance alone.
+- Matching requires complete original intent and independent proof, plus
+  complete consistent acceptance if supplied.
+
+No result authorizes dispatch. Keep missing, conflicting and inconclusive
+evidence held for local reconciliation. Each owner retains its own checks
+and decides whether to return the original result. No storage format changes.
