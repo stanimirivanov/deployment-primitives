@@ -300,3 +300,27 @@ A clean EOF alone cannot establish the expected length or digest.
 control, fixture digest, coverage and a changed FleetIQ `other-uid` verdict.
 It runs neither consumer. See [policy evidence](conformance/pod-policy.md)
 and [archive verification](AGENTS.md).
+
+## Compare target and writer evidence
+
+Call `identity.Match(expected, observed)` with two independent projections
+of the same required fields. For example, compare the registered cluster UID
+and approved writer UID with the observed namespace UID and actor UID.
+
+```go
+expected := map[string]string{"clusterUID": registeredUID, "writerUID": approvedWriterUID}
+observed := map[string]string{"clusterUID": namespaceUID, "writerUID": actorUID}
+result := identity.Match(expected, observed)
+```
+
+Include every field required by the caller, even when unavailable (use an
+empty value). A field omitted on both sides cannot be detected. Reject
+`identity.Missing` and `identity.Mismatch`. A conflicting identifier takes
+priority over incomplete evidence. Only `identity.Same` reports exact equality.
+Log only the result. Keep credentials out of the comparison.
+
+Infrastructure still verifies the daemon, endpoint, CA and registration.
+Perfeng checks the observer and each scoped writer independently for
+foundations and preparation. FleetIQ retains the original Job UID.
+Each owner verifies observation sources, accepted principals and access.
+Equality alone authorizes no action.
