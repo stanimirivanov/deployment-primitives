@@ -324,3 +324,28 @@ Perfeng checks the observer and each scoped writer independently for
 foundations and preparation. FleetIQ retains the original Job UID.
 Each owner verifies observation sources, accepted principals and access.
 Equality alone authorizes no action.
+
+## Observe an original single-attempt Job
+
+Pass the recorded namespace, name and UID to `kubeobserve.ObserveJob`.
+Use `WaitRollout` for the same check across a Job watch. The caller supplies
+one deadline covering every read, including FleetIQ's other checks within
+its original 15 seconds. An unbounded or expired context yields Unknown.
+The adapter must respect cancellation and block for the next update after
+the initial snapshot. Close it on return. A dropped stream yields Unknown.
+Only Pending continues the watch.
+
+The read-only adapter verifies the target and decodes a bounded batch/v1
+Job. Reject wrong kinds, malformed fields and invalid Pod UID lists with
+`ErrMalformed`. Return `ErrAbsent` only for authoritative absence. Preserve
+observed metadata independently, all conditions and Pod counts (omitted
+counts default to zero). Set UncountedPods for either outstanding list.
+A replacement is Stale. Missing identifiers and contradictory terminal
+evidence are Malformed. An indeterminate verdict condition yields Unknown.
+
+Succeeded requires Complete=True, one success and no unresolved or failed
+Pods. Failed includes FailureTarget=True, which can precede Pod shutdown.
+Neither result establishes the product effect. Infrastructure retains its
+qualification rules, Perfeng verifies independent evidence and FleetIQ
+checks watch continuity, the original Pod and its exit. No observation
+authorizes replacement, replay or another write.
