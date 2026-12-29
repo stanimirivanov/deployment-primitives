@@ -62,7 +62,8 @@ func Copy(ctx context.Context, dst io.Writer, src io.Reader, max int64) (int64, 
 		if err == io.EOF {
 			return total, ctx.Err()
 		}
-		if err != nil && !onlyInterrupts(err) {
+		// A wrapper can report EIO through Is even when it unwraps to EINTR.
+		if err != nil && (errors.Is(err, syscall.EIO) || !onlyInterrupts(err)) {
 			return total, err
 		}
 		if n == 0 {

@@ -62,6 +62,12 @@ func (r *interruptedReader) Read(p []byte) (int, error) {
 	return r.rest.Read(p)
 }
 
+type ioFailure struct{}
+
+func (ioFailure) Error() string        { return "interrupted I/O failure" }
+func (ioFailure) Is(target error) bool { return target == syscall.EIO }
+func (ioFailure) Unwrap() error        { return syscall.EINTR }
+
 func TestInterruptedReads(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -72,6 +78,9 @@ func TestInterruptedReads(t *testing.T) {
 		{"reversed", errors.Join(syscall.EIO, syscall.EINTR), syscall.EIO},
 		{"wrapped join", fmt.Errorf("read: %w", errors.Join(syscall.EINTR, syscall.EIO)), syscall.EIO},
 		{"failure alone", syscall.EIO, syscall.EIO},
+		{"custom Is", ioFailure{}, syscall.EIO},
+		{"custom Is first", errors.Join(ioFailure{}, syscall.EINTR), syscall.EIO},
+		{"custom Is last", errors.Join(syscall.EINTR, ioFailure{}), syscall.EIO},
 		{"bare", syscall.EINTR, nil},
 		{"wrapped", fmt.Errorf("read: %w", syscall.EINTR), nil},
 		{"interruptions only", errors.Join(syscall.EINTR, syscall.EINTR), nil},
@@ -85,13 +94,13 @@ func TestInterruptedReads(t *testing.T) {
 				src := newSource()
 				data, err := bounded.Read(src, 3)
 				if !errors.Is(err, tc.wantErr) || src.closed {
-					t.Fatalf("Read error = %v, want %v; closed = %t", err, tc.wantErr, src.closed)
+					t.Errorf("Read error = %v, want %v; closed = %t", err, tc.wantErr, src.closed)
 				}
 				wantStage := "abc"
 				if tc.wantErr != nil {
 					wantStage = prefix
 					if data != nil {
-						t.Fatalf("Read returned %q on failure", data)
+						t.Errorf("Read returned %q on failure", data)
 					}
 				} else if string(data) != "abc" {
 					t.Fatalf("Read = %q, want abc", data)
