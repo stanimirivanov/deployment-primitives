@@ -420,3 +420,45 @@ gap in the required observation as Interrupted, even with partial data.
 No result authorizes dispatch. Keep missing, conflicting and inconclusive
 evidence held for local reconciliation. Each owner retains its own checks
 and decides whether to return the original result. No storage format changes.
+
+## Verify a recorded distribution
+
+Run `go test -count=1 ./transfer ./archive ./oci ./provenance` offline.
+[The distribution test](provenance/distribution_test.go) uses synthetic Perfeng
+and FleetIQ selections, in-memory HTTP responses and recorded verifier
+outcomes. It exercises SDK composition only. Each receiver still qualifies
+its installed caller and maintained verifier independently.
+
+1. Choose one store. For HTTPS use `transfer.Fetch` with an explicit
+   context-aware RoundTripper, exact destination policy, trust settings
+   and optional origin authorization. The transport must interrupt reads
+   on close and must not add credentials or follow redirects itself.
+   Apply an outer deadline to the full operation. A local miss ends the
+   local attempt. Never infer a network source.
+2. Stage privately. `archive.Walk` accepts regular files in plain tar,
+   single-stream gzip tar or single-disk ZIP32 in local record order.
+   Use canonical UTF-8 slash paths. No directory entries, extended tar
+   headers, links, archive comments or concatenation. Budget memory for
+   input, decoded stream, staged members and metadata. Bound input reads
+   in the adapter. Visitor errors stop iteration. Discard all staging on
+   any failure, including a short write.
+3. Give `oci.VerifyGraph` the independently pinned SHA-256 descriptor in
+   policy and the observed root descriptor. Supply media allowlists by
+   role and immutable digest reads. Supported roots are OCI image manifests
+   and indexes or Docker v2 manifests and lists. An index selects exactly
+   one OS, architecture and variant and verifies every child manifest.
+   Nested indexes, embedded data and external URLs are unsupported.
+   Provide the expected artifact type when present. A referrer requires
+   its own pin and the previously verified subject inventory. Keep the
+   exact verified bytes for later use. An inventory does not secure a reread.
+4. Pass the selected subject inventory to `provenance.VerifySubject`
+   alongside independently selected repository, revision, builder and
+   validity interval. Bound proof bytes before use and bind them to the
+   selected proof layer. The caller's verifier authenticates issuer, time,
+   subject and source using its own trust configuration. The SDK returns
+   facts only. Operations owns enrollment, destination and promotion.
+   No proof, other product's approval or stale selection confers authority.
+
+On refusal retain no usable partial result. Restore the original reviewed
+inputs and repeat verification from the root. Withdraw an unadopted SDK
+candidate without changing any receiver pin.
