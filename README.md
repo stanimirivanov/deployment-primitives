@@ -279,6 +279,18 @@ It requests at most the remaining budget plus a detection byte. Raw read-ahead
 is separate. `bounded.Copy` is for private staging only. Discard its destination
 on any failure. The caller owns the stream and decides whether empty is valid.
 See [archived caller observations](conformance/baselines.md).
+Both APIs retry bare `syscall.EINTR` and transparent single wrappers or
+nonempty joins whose every branch ends in that value. A custom `Is(error) bool`
+on a wrapper or another leaf makes the result ambiguous. Both APIs stop and
+return the original read error. `Read` returns nil bytes, while `Copy` may
+have staged a prefix. Never decode or act on that prefix.
+
+The synthetic reader in `bounded` demonstrates how even valid `{}` can arrive
+with an incomplete read. It does not reproduce that error on a file or pipe.
+Separately, `TestCompleteSelectionBeforeUse` verifies real files against trusted
+metadata before decoding. Removing the final newline leaves valid JSON but
+blocks use on cold and warm verification. Restoring it permits use again.
+A clean EOF alone cannot establish the expected length or digest.
 
 ### pod-policy/v1
 

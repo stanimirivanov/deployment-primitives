@@ -14,6 +14,7 @@ import (
 	"github.com/stanimirivanov/deployment-primitives/bounded"
 	"github.com/stanimirivanov/deployment-primitives/custody"
 	"github.com/stanimirivanov/deployment-primitives/inputset"
+	"github.com/stanimirivanov/deployment-primitives/strictjson"
 )
 
 func must(t *testing.T, err error) {
@@ -240,5 +241,49 @@ func TestExactEmpty(t *testing.T) {
 	must(t, err)
 	if len(data) != 0 {
 		t.Fatal("unexpected data")
+	}
+}
+
+// A missing final newline leaves valid JSON but changes the reviewed selection.
+func TestCompleteSelectionBeforeUse(t *testing.T) {
+	root, entries, limits := inputs(t)
+	const complete = "{}\n"
+	size := int64(len(complete))
+	entries[1] = inputset.Entry{Name: "private", SHA256: sha256.Sum256([]byte(complete)), Size: &size, MaxBytes: size}
+	uses := 0
+	use := func() error {
+		set, err := inputset.Verify(t.Context(), root, entries, limits)
+		if err != nil {
+			if set != nil {
+				t.Fatal("partial selection escaped")
+			}
+			return err
+		}
+		defer set.Close()
+		r, err := set.Open("private")
+		must(t, err)
+		raw, err := bounded.Read(r, size)
+		must(t, err)
+		must(t, r.Close())
+		_, err = strictjson.DecodeObject(raw, strictjson.Limits{MaxBytes: size, MaxDepth: 1})
+		must(t, err)
+		uses++
+		return nil
+	}
+	for _, step := range []struct {
+		name, data string
+		want       error
+		uses       int
+	}{
+		{"cold incomplete", "{}", io.ErrUnexpectedEOF, 0},
+		{"complete", complete, nil, 1},
+		{"warm complete", complete, nil, 2},
+		{"warm incomplete", "{}", io.ErrUnexpectedEOF, 2},
+		{"restored", complete, nil, 3},
+	} {
+		must(t, root.WriteFile("private", []byte(step.data), 0600))
+		if err := use(); !errors.Is(err, step.want) || uses != step.uses {
+			t.Fatalf("%s: got %v and %d uses, want %v and %d", step.name, err, uses, step.want, step.uses)
+		}
 	}
 }

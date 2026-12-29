@@ -13,6 +13,7 @@ import (
 	"testing/iotest"
 
 	"github.com/stanimirivanov/deployment-primitives/bounded"
+	"github.com/stanimirivanov/deployment-primitives/strictjson"
 )
 
 func TestRead(t *testing.T) {
@@ -176,6 +177,47 @@ func TestAmbiguousRead(t *testing.T) {
 			n, err := bounded.Copy(t.Context(), &stage, r, 3)
 			if err != failure || n != 2 || stage.String() != "{}" || r.reads != 1 || r.closed {
 				t.Errorf("Copy = %d, %v staged %q after %d reads, closed=%t", n, err, stage.String(), r.reads, r.closed)
+			}
+		})
+	}
+}
+
+func TestUseOnlyAfterAcquisition(t *testing.T) {
+	for _, api := range []string{"Read", "Copy"} {
+		t.Run(api, func(t *testing.T) {
+			uses := 0
+			acquire := func(src io.Reader) error {
+				var raw []byte
+				if api == "Read" {
+					data, err := bounded.Read(src, 3)
+					if err != nil {
+						return err
+					}
+					raw = data
+				} else {
+					var stage bytes.Buffer
+					if _, err := bounded.Copy(t.Context(), &stage, src, 3); err != nil {
+						return err
+					}
+					raw = stage.Bytes()
+				}
+				_, err := strictjson.DecodeObject(raw, strictjson.Limits{MaxBytes: 3, MaxDepth: 1})
+				if err == nil {
+					uses++
+				}
+				return err
+			}
+			if err := acquire(strings.NewReader("{}\n")); err != nil || uses != 1 {
+				t.Fatalf("complete: %v, uses=%d", err, uses)
+			}
+			bad := &interruptedReader{first: "{}", err: incomplete{}, rest: strings.NewReader("")}
+			if err := acquire(bad); !errors.Is(err, io.ErrUnexpectedEOF) || uses != 1 {
+				t.Fatalf("incomplete: %v, uses=%d", err, uses)
+			}
+			retry := errors.Join(syscall.EINTR, fmt.Errorf("read: %w", syscall.EINTR))
+			good := &interruptedReader{first: "{}", err: retry, rest: strings.NewReader("\n")}
+			if err := acquire(good); err != nil || uses != 2 || good.reads != 3 {
+				t.Fatalf("restored: %v, uses=%d, reads=%d", err, uses, good.reads)
 			}
 		})
 	}
