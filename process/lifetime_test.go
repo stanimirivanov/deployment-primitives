@@ -352,12 +352,26 @@ func TestLaunchContentionWithEarlierContext(t *testing.T) {
 			want := context.DeadlineExceeded
 			if mode == "canceled" {
 				want = context.Canceled
-				time.AfterFunc(25*time.Millisecond, cancel)
 			}
-			released := make(chan struct{})
-			syscall.ForkLock.Lock()
-			time.AfterFunc(300*time.Millisecond, func() { syscall.ForkLock.Unlock(); close(released) })
 			deadline, _ := ctx.Deadline()
+			released := make(chan struct{})
+			syscall.ForkLock.RLock()
+			go func() {
+				defer close(released)
+				defer syscall.ForkLock.RUnlock()
+				if mode == "canceled" {
+					// Run copies stdin before authorizing the launch. In this
+					// serial test ForkExec is the only writer. A pending writer
+					// blocks new readers while our read lock keeps it queued.
+					for ctx.Err() == nil && syscall.ForkLock.TryRLock() {
+						syscall.ForkLock.RUnlock()
+						time.Sleep(time.Millisecond)
+					}
+					cancel()
+				}
+				// Keep the fork blocked for one full budget past the deadline.
+				time.Sleep(time.Until(deadline.Add(total)))
+			}()
 			start := time.Now()
 			result, err := process.Run(ctx, s.spec())
 			returned := time.Now()
