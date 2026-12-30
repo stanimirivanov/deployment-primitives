@@ -168,7 +168,7 @@ func checkUnconfirmed(t *testing.T, late bool) {
 	if expected != pid || status.Signal() != syscall.SIGKILL {
 		t.Fatal("stalled descendant was not killed")
 	}
-	if late && (!(<-observed) || !errors.Is(err, cause) || !errors.Is(err, context.Canceled)) {
+	if late && (!(<-observed) || !errors.Is(err, cause) || !errors.Is(err, context.Canceled) || strings.Count(err.Error(), context.Canceled.Error()) != 1) {
 		t.Fatal("lost cancellation after observed overflow")
 	}
 	private(t, err)

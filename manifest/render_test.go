@@ -129,12 +129,22 @@ func TestRenderChecked(t *testing.T) {
 	if docs, err := manifest.RenderChecked(ctx, tools, []byte(namespace), p); !errors.Is(err, context.Canceled) || docs != nil {
 		t.Fatal("cancellation lost")
 	}
+	cause := errors.New("private reason")
+	parent, stop := context.WithCancelCause(t.Context())
+	stop(cause)
+	docs, err := manifest.RenderChecked(parent, tools, []byte(namespace), p)
+	var entry *inputset.Error
+	if docs != nil || !errors.As(err, &entry) || !errors.Is(err, cause) || !errors.Is(err, context.Canceled) ||
+		strings.Count(err.Error(), context.Canceled.Error()) != 1 || strings.Contains(err.Error(), cause.Error()) {
+		t.Fatalf("pre-render cancellation lost or disclosed its cause: %v", err)
+	}
+	restore()
 	p.MaxBytes = int64(len(namespace) - 1)
 	check(namespace, manifest.ErrProfile)
 	p = profile("helm")
 	p.Expected = append(p.Expected, manifest.Identity{APIVersion: "v1", Kind: "Namespace", Name: "alpha"})
 	check(namespace, manifest.ErrInventory)
-	docs := check(namespace+"---\n"+strings.Replace(namespace, "demo", "alpha", 1), nil)
+	docs = check(namespace+"---\n"+strings.Replace(namespace, "demo", "alpha", 1), nil)
 	if len(docs) != 2 || docs[0].Identity.Name != "alpha" || docs[1].Identity != ns {
 		t.Fatal("order")
 	}

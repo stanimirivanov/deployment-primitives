@@ -159,7 +159,7 @@ func TestProfiles(t *testing.T) {
 				rows = append(rows, e.Package+" "+e.Test+" "+e.Action)
 			}
 		}
-		want := 460
+		want := 461
 
 		slices.Sort(rows)
 		if count != want || len(slices.Compact(slices.Clone(rows))) != len(rows) {
@@ -178,49 +178,40 @@ func TestProfiles(t *testing.T) {
 	}
 }
 
-// Keep #57 visible. Only the four independently witnessed duplicate reasons
-// qualify as the known failure. Any additional error invalidates this report.
+// Check the independent H1 observer in both suites, including both recoveries.
+// A successful command without a mandatory child supplies no evidence.
 func TestCancellationObservation(t *testing.T) {
 	dir := os.Getenv("H7_PROFILES")
 	if !filepath.IsAbs(dir) {
 		t.Fatal("missing profile directory")
 	}
-	status := strings.TrimSpace(string(read(t, filepath.Join(dir, "cancellation.exit"))))
-	events := json.NewDecoder(bytes.NewReader(read(t, filepath.Join(dir, "cancellation"))))
-	var duplicates, failed, restored []string
-	for {
-		var event struct{ Action, Test, Output, OutputType string }
-		err := events.Decode(&event)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		switch event.Action {
-		case "skip", "build-fail":
-			t.Fatal("missing cancellation evidence")
-		case "fail":
-			failed = append(failed, event.Test)
-		case "pass":
-			if strings.HasSuffix(event.Test, "/restored") {
-				restored = append(restored, event.Test)
+	want := []string{"", "TestH1", "TestH1/expired", "TestH1/inherited", "TestH1/private", "TestH1/restored", "TestH1Manifest", "TestH1Manifest/restored"}
+	for _, suite := range []string{"cancellation", "cancellation-race"} {
+		var passed []string
+		events := json.NewDecoder(bytes.NewReader(read(t, filepath.Join(dir, suite))))
+		for {
+			var event struct{ Package, Action, Test string }
+			err := events.Decode(&event)
+			if err == io.EOF {
+				break
 			}
-		case "output":
-			if event.OutputType == "error" || event.OutputType == "error-continue" {
-				if !strings.HasSuffix(event.Output, ": public reason count 2, want 1\n") {
-					t.Fatal("unexpected cancellation failure")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch event.Action {
+			case "skip", "fail", "build-fail":
+				t.Fatalf("%s: %s %s", suite, event.Test, event.Action)
+			case "pass":
+				if event.Package != "github.com/stanimirivanov/deployment-primitives/docs/engineering-local/reporting/testdata" {
+					t.Fatalf("unexpected package %s", event.Package)
 				}
-				duplicates = append(duplicates, event.Test)
+				passed = append(passed, event.Test)
 			}
 		}
+		slices.Sort(passed)
+		if !slices.Equal(passed, want) {
+			t.Fatalf("%s: incomplete or unexpected results %q", suite, passed)
+		}
+		fmt.Println("H7 cancellation pass", suite, passed[1:])
 	}
-	if !slices.Equal(restored, []string{"TestH1/restored", "TestH1Manifest/restored"}) {
-		t.Fatal("restoration missing")
-	}
-	want := []string{"TestH1/inherited", "TestH1/private", "TestH1/expired", "TestH1Manifest"}
-	if status != "1" || !slices.Equal(duplicates, want) || !slices.Equal(failed, []string{want[0], want[1], want[2], "TestH1", "TestH1Manifest", ""}) {
-		t.Fatal("reassess #57 on changed outcome")
-	}
-	fmt.Println("H7 cancellation fail #57", duplicates, "restored", restored)
 }

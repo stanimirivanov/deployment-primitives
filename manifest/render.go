@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stanimirivanov/deployment-primitives/inputset"
+	"github.com/stanimirivanov/deployment-primitives/internal/interrupt"
 	"github.com/stanimirivanov/deployment-primitives/process"
 	"github.com/stanimirivanov/deployment-primitives/strictjson"
 )
@@ -68,6 +69,14 @@ func RenderChecked(ctx context.Context, tools Toolset, inputs []byte, p Profile)
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
 	defer cancel()
+	// Observe cancellation after releasing staged resources, before our own
+	// cancel. Input verification may stop before a process is ever started.
+	defer func() {
+		err = interrupt.Join(ctx, err)
+		if err != nil {
+			docs = nil
+		}
+	}()
 	expected := map[Identity]bool{}
 	paths := map[Type]string{}
 	entries := []inputset.Entry{tools.Renderer, tools.Kubeconform}
@@ -92,7 +101,6 @@ func RenderChecked(ctx context.Context, tools Toolset, inputs []byte, p Profile)
 	}
 	defer func() {
 		if e := set.Close(); e != nil {
-			docs = nil
 			err = errors.Join(err, e)
 		}
 	}()
@@ -103,12 +111,6 @@ func RenderChecked(ctx context.Context, tools Toolset, inputs []byte, p Profile)
 	defer func() {
 		if os.RemoveAll(dir) != nil {
 			err = errors.Join(err, ErrStage)
-		}
-		if ctx.Err() != nil {
-			err = errors.Join(err, ctx.Err())
-		}
-		if err != nil {
-			docs = nil
 		}
 	}()
 	for typ, path := range paths {

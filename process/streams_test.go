@@ -208,8 +208,9 @@ func TestWrappedCancellation(t *testing.T) {
 	cause := privateCause(marker)
 	cancel(cause)
 	_, err := process.Run(ctx, command(t, "mark").spec())
-	if !errors.Is(err, cause) || !errors.Is(err, context.Canceled) {
-		t.Fatal("missing cause")
+	var disclosed privateCause
+	if !errors.Is(err, cause) || !errors.Is(err, context.Canceled) || errors.As(err, &disclosed) || err.Error() != context.Canceled.Error() {
+		t.Fatalf("expected one cancellation and a private, matchable cause: %v", err)
 	}
 	private(t, err, struct{ failure error }{err})
 }

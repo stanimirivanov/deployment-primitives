@@ -14,9 +14,10 @@ Comparing just exit codes loses this distinction.
 
 The control changes a copy of the namespace schema, omits native inputs and
 then restores them. The archive job includes normal and race tests and the
-installed comparator. The separate H1 observer must report the four known
-duplicate cancellation reasons from #57 and both restorations. A successful
-report still records a failing cancellation claim.
+installed comparator. For #57 the unchanged H1 observer must see one public
+reason, retained cause identities, no output, confirmed child cleanup and
+both restorations in normal and race runs. The process suite independently
+holds a descendant to exercise unconfirmed local cleanup.
 
 ## Replay
 

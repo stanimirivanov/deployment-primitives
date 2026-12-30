@@ -151,8 +151,9 @@ internally. A returned PID proves creation. Completed records a terminal
 leader status, including a signal. Executed is conservatively Yes only
 with successful launch and a zero exit. Otherwise after submission it
 remains Unknown. Neither a missing marker nor a reap proves non-execution.
-CleanupConfirmed is false when cleanup remains unproved.
-On ErrCleanup the SDK can still be reaping the specific child.
+CleanupConfirmed describes this invocation alone. If false, the SDK can
+still be reaping its child. A parent can carry an earlier command's
+ErrCleanup through cancellation even when this invocation never started.
 
 Use `errors.Is` and `errors.As` because several observations can coexist.
 
@@ -164,7 +165,29 @@ Use `errors.Is` and `errors.As` because several observations can coexist.
 | context.Canceled or an observed private cancellation cause | Stop the workflow. Match the cause without rendering it. |
 | *process.ExitError | Inspect Status.Exited and ExitStatus or Status.Signaled and Signal, including supervisor termination. |
 | ErrDescendants | The leader left members in its group. Reject its result even on exit zero. |
-| ErrCleanup | Reaping or group disappearance could not be confirmed in budget. Hold dependent work and reconcile ownership and effects. |
+| CleanupConfirmed is false | The current command's reaping or group disappearance is unconfirmed. Stop and reconcile its ownership and effects. |
+| ErrCleanup with CleanupConfirmed true | The parent carries a cleanup failure. Reconcile the earlier operation before dependent work. |
+
+For example, a caller passing a previous failure to `cancel` must check
+both operations. With an already canceled parent and valid `spec`, this
+call has no authorization, child or output. The earlier failure still
+matches through `errors.Is`. Run and RenderChecked show the public reason
+once and keep private cause text out of diagnostics.
+
+```go
+ctx, cancel := context.WithCancelCause(parent)
+cancel(process.ErrCleanup) // Previous invocation.
+result, err := process.Run(ctx, spec)
+if !result.Evidence.CleanupConfirmed {
+    reconcileCurrent()
+}
+if errors.Is(err, process.ErrCleanup) && errors.Is(context.Cause(ctx), process.ErrCleanup) {
+    reconcilePrevious()
+}
+if err != nil {
+    return err
+}
+```
 
 Use this operation for qualified observations. It grants no mutation
 authority. Effectful callers own separate authorization, operation identity,
