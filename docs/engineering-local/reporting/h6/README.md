@@ -19,6 +19,20 @@ reason, retained cause identities, no output, confirmed child cleanup and
 both restorations in normal and race runs. The process suite independently
 holds a descendant to exercise unconfirmed local cleanup.
 
+Each suite must reproduce the reviewed [461 tests and 22 package results](https://github.com/stanimirivanov/deployment-primitives/actions/runs/52796911793/job/163424256683).
+The inventory hashes sorted `package test action` lines including the final
+newline and an empty test field for packages. Review any change to the set
+before updating the digest. Reject byte-identical normal and race captures
+for both the root suite and H1. The Go comparator test runs the installed
+binary with an empty environment and compares both output streams exactly.
+
+Use `umask 077` before staging native inputs and before replay, including
+standalone H1 runs. A group-writable temporary root fails custody checks.
+
+If a profile command fails, the workflow keeps the failure and reports
+named failures, skips and unavailable captures without printing raw output.
+After a correction rerun the complete job on the new commit.
+
 ## Replay
 
 Use a fresh Linux amd64 checkout of the exact push SHA, Go 1.27.3 with cgo

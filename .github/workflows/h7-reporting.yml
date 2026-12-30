@@ -31,6 +31,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           go mod download all
           mkdir -p "$RUNNER_TEMP/native/schemas"
           cd "$RUNNER_TEMP/native"
@@ -58,6 +59,7 @@ jobs:
           GONOPROXY: none
         run: |
           set -euo pipefail
+          umask 077
           export H7_PROFILES="$RUNNER_TEMP/h7-profiles"
           mkdir "$H7_PROFILES"
           test "$(git rev-parse HEAD)" = "$H7_SHA"
@@ -75,6 +77,7 @@ jobs:
           go vet -tags=h7 "$pkg"
           go test -tags=h7 -count=1 -timeout 15m -v -run '^Test(Live|IncompleteEvidence)$' "$pkg" | tee "$H7_PROFILES/controls.log"
           grep -Fxq "H7 controls verified $H7_SHA" "$H7_PROFILES/controls.log"
+          grep -Fq -- '--- PASS: TestIncompleteEvidence ' "$H7_PROFILES/controls.log"
           (
             mkdir "$RUNNER_TEMP/source" "$RUNNER_TEMP/bin"
             git archive "$H7_SHA" | tar -xf - -C "$RUNNER_TEMP/source"
@@ -95,20 +98,19 @@ jobs:
             cd "$RUNNER_TEMP/bin"
             sha256sum conformance
             go version -m conformance
-            env -i ./conformance sample.json | grep -Fx 'bounded-input/v1: 4 cases matched'
-            sed 's/4100ff/4101ff/' sample.json > changed.json
-            rc=0
-            env -i ./conformance changed.json > out 2> error || rc=$?
-            test "$rc" = 1
-            test ! -s out
-            grep -Fx 'comparison failed: below: result differs' error
-            env -i ./conformance sample.json | grep -Fx 'bounded-input/v1: 4 cases matched'
-            echo 'H7 comparator pass refusal restored'
           )
-          go test -tags=h7 -count=1 -v -run '^Test(Profiles|CancellationObservation)$' "$pkg" | tee "$H7_PROFILES/profiles.log"
+          go test -tags=h7 -count=1 -v -run '^Test(Profiles|CancellationObservation|InstalledComparator)$' "$pkg" | tee "$H7_PROFILES/profiles.log"
+          grep -Fxq 'H7 comparator pass refusal restored' "$H7_PROFILES/profiles.log"
           grep -Fq 'H7 inventory root ' "$H7_PROFILES/profiles.log"
           grep -Fq 'H7 inventory race ' "$H7_PROFILES/profiles.log"
           grep -Fq 'H7 cancellation pass cancellation ' "$H7_PROFILES/profiles.log"
           grep -Fq 'H7 cancellation pass cancellation-race ' "$H7_PROFILES/profiles.log"
           test -z "$(git status --porcelain)"
           echo "H7 complete $H7_SHA"
+      - name: Report failed observations
+        if: failure()
+        env:
+          GOPROXY: 'off'
+          GONOPROXY: none
+          H7_PROFILES: ${{ runner.temp }}/h7-profiles
+        run: go test -tags=h7 -count=1 -v -run '^TestFailureReport$' ./docs/engineering-local/reporting/h6/testdata

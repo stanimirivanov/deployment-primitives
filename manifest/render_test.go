@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stanimirivanov/deployment-primitives/inputset"
 	"github.com/stanimirivanov/deployment-primitives/manifest"
@@ -137,6 +138,27 @@ func TestRenderChecked(t *testing.T) {
 	if docs != nil || !errors.As(err, &entry) || !errors.Is(err, cause) || !errors.Is(err, context.Canceled) ||
 		strings.Count(err.Error(), context.Canceled.Error()) != 1 || strings.Contains(err.Error(), cause.Error()) {
 		t.Fatalf("pre-render cancellation lost or disclosed its cause: %v", err)
+	}
+	invalid := p
+	invalid.Engine = "plugin"
+	if docs, err := manifest.RenderChecked(nil, tools, []byte(namespace), invalid); docs != nil || err != manifest.ErrProfile {
+		t.Fatal("expected nil context refusal")
+	}
+	private := errors.Join(cause, process.ErrCleanup)
+	canceled, cancelCause := context.WithCancelCause(t.Context())
+	cancelCause(private)
+	expired, release := context.WithDeadlineCause(t.Context(), time.Unix(1, 0), private)
+	defer release()
+	for _, interrupted := range []context.Context{canceled, expired} {
+		for _, bad := range []manifest.Profile{invalid, p} {
+			// Refuse either the engine at preflight or the missing schema later.
+			docs, err := manifest.RenderChecked(interrupted, manifest.Toolset{}, []byte(namespace), bad)
+			if docs != nil || !errors.Is(err, manifest.ErrProfile) || !errors.Is(err, interrupted.Err()) ||
+				!errors.Is(err, cause) || !errors.Is(err, process.ErrCleanup) ||
+				strings.Count(err.Error(), interrupted.Err().Error()) != 1 || strings.Contains(err.Error(), cause.Error()) {
+				t.Fatalf("profile refusal for %s lost or disclosed cancellation: %v", bad.Engine, err)
+			}
+		}
 	}
 	restore()
 	p.MaxBytes = int64(len(namespace) - 1)

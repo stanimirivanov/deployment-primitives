@@ -64,8 +64,11 @@ var (
 // Kustomize resource stream. No caller-supplied flags or composition files.
 // A successful inventory still requires independent product policy checks.
 func RenderChecked(ctx context.Context, tools Toolset, inputs []byte, p Profile) (docs Documents, err error) {
-	if ctx == nil || !version.MatchString(p.Kubernetes) || (p.Engine != "helm" && p.Engine != "kustomize") || p.Cleanup <= 0 || p.Timeout <= p.Cleanup || len(inputs) == 0 || int64(len(inputs)) > p.MaxBytes || len(p.Expected) == 0 {
+	if ctx == nil {
 		return nil, ErrProfile
+	}
+	if !version.MatchString(p.Kubernetes) || (p.Engine != "helm" && p.Engine != "kustomize") || p.Cleanup <= 0 || p.Timeout <= p.Cleanup || len(inputs) == 0 || int64(len(inputs)) > p.MaxBytes || len(p.Expected) == 0 {
+		return nil, interrupt.Join(ctx, ErrProfile)
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
 	defer cancel()

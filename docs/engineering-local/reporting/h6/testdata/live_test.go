@@ -6,8 +6,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -125,93 +126,167 @@ func TestLive(t *testing.T) {
 	fmt.Println("H7 controls verified", head)
 }
 
-// Preserve named outcomes without exposing test output, random fixture paths
-// or timings. A missing child cannot borrow its parent's result.
-func TestProfiles(t *testing.T) {
+// Decode only the pinned Go tool's event format. Require exact member names
+// and reject duplicate keys before taking any credit for a passing action.
+type testEvent struct {
+	Package, Action, Time, Output, OutputType string
+	Test                                      jsontext.Value
+	Elapsed                                   float64
+}
+
+func completions(t *testing.T, suite string, raw []byte) ([]string, int) {
+	t.Helper()
+	var rows []string
+	count := 0
+	for line := range bytes.Lines(raw) {
+		var event testEvent
+		if jsonv2.Unmarshal(line, &event, jsonv2.RejectUnknownMembers(true)) != nil || event.Package == "" {
+			t.Fatalf("%s: invalid test event", suite)
+		}
+		var name string
+		if event.Test != nil && (jsonv2.Unmarshal(event.Test, &name) != nil || name == "") {
+			t.Fatalf("%s: invalid test name", suite)
+		}
+		if strings.ContainsAny(event.Package+name, " \t\r\n") {
+			t.Fatalf("%s: invalid result identity", suite)
+		}
+		switch event.Action {
+		case "start", "run", "pause", "cont", "output", "bench":
+			continue
+		case "skip", "pass":
+			if name != "" {
+				if event.Action == "skip" {
+					t.Fatalf("skipped %s %s", event.Package, name)
+				}
+				count++
+			}
+			rows = append(rows, event.Package+" "+name+" "+event.Action)
+		default:
+			t.Fatalf("%s: failed or unknown action %q", suite, event.Action)
+		}
+	}
+	slices.Sort(rows)
+	return rows, count
+}
+
+// Run only after a failed job step. Keep the original nonzero status and
+// report observed failures without copying arbitrary test output into CI.
+func TestFailureReport(t *testing.T) {
 	dir := os.Getenv("H7_PROFILES")
 	if !filepath.IsAbs(dir) {
 		t.Fatal("missing profile directory")
 	}
-	var first []string
-	for _, suite := range []string{"root", "race"} {
-		stream := json.NewDecoder(bytes.NewReader(read(t, filepath.Join(dir, suite))))
-		var rows []string
-		count := 0
-		for {
-			var e struct{ Package, Test, Action string }
-			err := stream.Decode(&e)
-			if err == io.EOF {
-				break
+	for _, suite := range []string{"root", "race", "cancellation", "cancellation-race"} {
+		raw, err := os.ReadFile(filepath.Join(dir, suite))
+		if err != nil || len(raw) == 0 {
+			t.Logf("%s: no capture", suite)
+			continue
+		}
+		for line := range bytes.Lines(raw) {
+			var event struct{ Package, Test, Action string }
+			if jsonv2.Unmarshal(line, &event) != nil {
+				t.Logf("%s: invalid event", suite)
+				continue
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			switch e.Action {
-			case "fail", "build-fail":
-				t.Fatalf("%s failed %s %s", suite, e.Package, e.Test)
-			case "skip", "pass":
-				if e.Test != "" {
-					if e.Action == "skip" {
-						t.Fatalf("skipped %s %s", e.Package, e.Test)
-					}
-					count++
-				}
-				rows = append(rows, e.Package+" "+e.Test+" "+e.Action)
+			switch event.Action {
+			case "fail", "build-fail", "skip":
+				t.Logf("%s: %s %q %q", suite, event.Action, event.Package, event.Test)
 			}
 		}
-		want := 461
+	}
+}
 
-		slices.Sort(rows)
+func profile(t *testing.T, suite string) []byte {
+	t.Helper()
+	dir := os.Getenv("H7_PROFILES")
+	if !filepath.IsAbs(dir) {
+		t.Fatal("missing profile directory")
+	}
+	return read(t, filepath.Join(dir, suite))
+}
+
+// Bind both suites independently to the reviewed pre-revision inventory,
+// including every package result and the exact no-test package exceptions.
+func TestProfiles(t *testing.T) {
+	const want = 461
+	const inventory = "5b00a501de06bc2bee9167cf6096d341dd82c8fc1162213a86708233140d8416"
+	var first [32]byte
+	for _, suite := range []string{"root", "race"} {
+		raw := profile(t, suite)
+		sum := sha256.Sum256(raw)
+		if suite == "race" && first == sum {
+			t.Fatal("repeated profile stream")
+		}
+		first = sum
+		rows, count := completions(t, suite, raw)
 		if count != want || len(slices.Compact(slices.Clone(rows))) != len(rows) {
 			t.Fatalf("%s: got %d names, expected %d unique completions", suite, count, want)
 		}
-		if suite == "root" {
-			first = rows
-		}
-		if suite == "race" && !slices.Equal(first, rows) {
-			t.Fatal("race inventory differs")
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(rows, "\n")+"\n")))
+		if digest != inventory {
+			t.Fatalf("%s: unexpected test or package inventory %s", suite, digest)
 		}
 		for _, row := range rows {
 			fmt.Println("H7 result", suite, row)
 		}
-		fmt.Printf("H7 inventory %s %d %d %x\n", suite, count, len(rows)-count, sha256.Sum256([]byte(strings.Join(rows, "\n")+"\n")))
+		fmt.Println("H7 inventory", suite, count, len(rows)-count, digest)
 	}
 }
 
-// Check the independent H1 observer in both suites, including both recoveries.
-// A successful command without a mandatory child supplies no evidence.
+// A successful parent cannot supply evidence for an unobserved child.
+func requirePasses(t *testing.T, suite string, raw []byte, pkg string, names []string) {
+	t.Helper()
+	got, _ := completions(t, suite, raw)
+	want := []string{pkg + "  pass"}
+	for _, name := range names {
+		want = append(want, pkg+" "+name+" pass")
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s: incomplete or unexpected results %q", suite, got)
+	}
+}
+
 func TestCancellationObservation(t *testing.T) {
-	dir := os.Getenv("H7_PROFILES")
-	if !filepath.IsAbs(dir) {
-		t.Fatal("missing profile directory")
-	}
-	want := []string{"", "TestH1", "TestH1/expired", "TestH1/inherited", "TestH1/private", "TestH1/restored", "TestH1Manifest", "TestH1Manifest/restored"}
+	const pkg = "github.com/stanimirivanov/deployment-primitives/docs/engineering-local/reporting/testdata"
+	names := []string{"TestH1", "TestH1/expired", "TestH1/inherited", "TestH1/private", "TestH1/restored", "TestH1Manifest", "TestH1Manifest/restored"}
+	var first [32]byte
 	for _, suite := range []string{"cancellation", "cancellation-race"} {
-		var passed []string
-		events := json.NewDecoder(bytes.NewReader(read(t, filepath.Join(dir, suite))))
-		for {
-			var event struct{ Package, Action, Test string }
-			err := events.Decode(&event)
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			switch event.Action {
-			case "skip", "fail", "build-fail":
-				t.Fatalf("%s: %s %s", suite, event.Test, event.Action)
-			case "pass":
-				if event.Package != "github.com/stanimirivanov/deployment-primitives/docs/engineering-local/reporting/testdata" {
-					t.Fatalf("unexpected package %s", event.Package)
-				}
-				passed = append(passed, event.Test)
-			}
+		raw := profile(t, suite)
+		sum := sha256.Sum256(raw)
+		if suite == "cancellation-race" && first == sum {
+			t.Fatal("repeated cancellation stream")
 		}
-		slices.Sort(passed)
-		if !slices.Equal(passed, want) {
-			t.Fatalf("%s: incomplete or unexpected results %q", suite, passed)
-		}
-		fmt.Println("H7 cancellation pass", suite, passed[1:])
+		first = sum
+		requirePasses(t, suite, raw, pkg, names)
+		fmt.Println("H7 cancellation pass", suite, names)
 	}
+}
+
+func TestInstalledComparator(t *testing.T) {
+	dir := filepath.Join(os.Getenv("RUNNER_TEMP"), "bin")
+	if !filepath.IsAbs(dir) {
+		t.Fatal("missing installation directory")
+	}
+	sample := read(t, filepath.Join(dir, "sample.json"))
+	changed := bytes.Replace(sample, []byte("4100ff"), []byte("4101ff"), 1)
+	if err := os.WriteFile(filepath.Join(dir, "changed.json"), changed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(input string, code int, stdout, stderr string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), filepath.Join(dir, "conformance"), input)
+		cmd.Dir, cmd.Env = dir, []string{}
+		var out, diag bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &diag
+		err := cmd.Run()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code || out.String() != stdout || diag.String() != stderr {
+			t.Fatalf("%s: unexpected comparator exit or streams (%v)", input, err)
+		}
+	}
+	const success = "bounded-input/v1: 4 cases matched\n"
+	check("sample.json", 0, success, "")
+	check("changed.json", 1, "", "comparison failed: below: result differs\n")
+	check("sample.json", 0, success, "")
+	fmt.Println("H7 comparator pass refusal restored")
 }
