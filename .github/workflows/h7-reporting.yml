@@ -1,0 +1,114 @@
+name: H7 offline reporting
+on:
+  push:
+    branches: [feature/h7-reporting]
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    name: H7 evidence only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GOENV: 'off'
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      GOFLAGS: -buildvcs=false
+      GOTELEMETRY: 'off'
+      H7_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Prepare public inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          go mod download all
+          mkdir -p "$RUNNER_TEMP/native/schemas"
+          cd "$RUNNER_TEMP/native"
+          curl --retry 3 -fsSLo helm.tgz 'https://get.helm.sh/helm-v4.3.1-linux-amd64.tar.gz'
+          echo '0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b  helm.tgz' | sha256sum --strict -c -
+          tar -xzOf helm.tgz linux-amd64/helm > helm
+          echo 'b66cb19f2b31f9d427632ea6c4b4a1ff89b74ecaeaee323cd166da41a7af53bd  helm' | sha256sum --strict -c -
+          chmod 500 helm
+          curl --retry 3 -fsSLo kustomize.tgz 'https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz'
+          echo 'cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61  kustomize.tgz' | sha256sum --strict -c -
+          tar -xzOf kustomize.tgz kustomize > kustomize
+          echo 'a5e53d28755098b003ae2b6bff7b1650a411a366a0c800c1ea1b677e0cfff747  kustomize' | sha256sum --strict -c -
+          chmod 500 kustomize
+          curl --retry 3 -fsSLo kubeconform.tgz 'https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz'
+          echo '9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kubeconform.tgz' | sha256sum --strict -c -
+          tar -xzOf kubeconform.tgz kubeconform > kubeconform
+          echo '457722b36e98d7bdbc91525e594951ef5d7ea3a29da2d13b9b28a2fb8a5097b7  kubeconform' | sha256sum --strict -c -
+          chmod 500 kubeconform
+          curl --retry 3 -fsSLo schemas/namespace_v1.json 'https://raw.githubusercontent.com/yannh/kubernetes-json-schema/93153a1458e24e93f386c50f9980d584fcba574b/v1.35.0-standalone-strict/namespace-v1.json'
+          echo '324fae677b98d1a6d54340db0c334d053e8ffbafceb3f73326e41de2610d5843  schemas/namespace_v1.json' | sha256sum --strict -c -
+      - name: Report controls and offline verification
+        shell: bash
+        env:
+          GOPROXY: 'off'
+          GONOPROXY: none
+        run: |
+          set -euo pipefail
+          export H7_PROFILES="$RUNNER_TEMP/h7-profiles"
+          mkdir "$H7_PROFILES"
+          test "$(git rev-parse HEAD)" = "$H7_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(go env GOVERSION)" = go1.27.3
+          test "$(go env CGO_ENABLED)" = 1
+          go version
+          sha256sum "$(command -v go)"
+          go env GOOS GOARCH CGO_ENABLED GOWORK GOTOOLCHAIN GOFLAGS GOPROXY
+          go mod verify
+          export MANIFEST_NATIVE_ROOT="$RUNNER_TEMP/native"
+          (cd "$MANIFEST_NATIVE_ROOT" && sha256sum helm kustomize kubeconform schemas/namespace_v1.json)
+          pkg=./docs/engineering-local/reporting/h6/testdata
+          test -z "$(gofmt -l docs/engineering-local/reporting)"
+          go vet -tags=h7 "$pkg"
+          go test -tags=h7 -count=1 -timeout 15m -v -run '^Test(Live|IncompleteEvidence)$' "$pkg" | tee "$H7_PROFILES/controls.log"
+          grep -Fxq "H7 controls verified $H7_SHA" "$H7_PROFILES/controls.log"
+          (
+            mkdir "$RUNNER_TEMP/source" "$RUNNER_TEMP/bin"
+            git archive "$H7_SHA" | tar -xf - -C "$RUNNER_TEMP/source"
+            cd "$RUNNER_TEMP/source"
+            test -z "$(gofmt -l .)"
+            go mod tidy -diff
+            go mod verify
+            go list -m all
+            sha256sum contracts/*.json conformance/*.json
+            go vet ./...
+            go test -count=1 -json ./... > "$H7_PROFILES/root"
+            go test -p 1 -race -count=1 -json ./... > "$H7_PROFILES/race"
+            rc=0
+            go test -count=1 -json ./docs/engineering-local/reporting/testdata > "$H7_PROFILES/cancellation" || rc=$?
+            echo "$rc" > "$H7_PROFILES/cancellation.exit"
+            CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/bin/conformance" ./cmd/conformance
+            cp conformance/sample.json "$RUNNER_TEMP/bin"
+            cd "$RUNNER_TEMP/bin"
+            sha256sum conformance
+            go version -m conformance
+            env -i ./conformance sample.json | grep -Fx 'bounded-input/v1: 4 cases matched'
+            sed 's/4100ff/4101ff/' sample.json > changed.json
+            rc=0
+            env -i ./conformance changed.json > out 2> error || rc=$?
+            test "$rc" = 1
+            test ! -s out
+            grep -Fx 'comparison failed: below: result differs' error
+            env -i ./conformance sample.json | grep -Fx 'bounded-input/v1: 4 cases matched'
+            echo 'H7 comparator pass refusal restored'
+          )
+          go test -tags=h7 -count=1 -v -run '^Test(Profiles|CancellationObservation)$' "$pkg" | tee "$H7_PROFILES/profiles.log"
+          grep -Fq 'H7 inventory root ' "$H7_PROFILES/profiles.log"
+          grep -Fq 'H7 inventory race ' "$H7_PROFILES/profiles.log"
+          grep -Fq 'H7 cancellation fail #57 ' "$H7_PROFILES/profiles.log"
+          echo '::warning::H1 still fails for four duplicate public reasons. See SDK issue 57.'
+          test -z "$(git status --porcelain)"
+          echo "H7 complete $H7_SHA"

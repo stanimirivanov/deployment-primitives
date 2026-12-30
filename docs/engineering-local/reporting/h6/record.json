@@ -1,0 +1,126 @@
+{
+  "id": "H6",
+  "predecessor": "H1",
+  "repository": "stanimirivanov/deployment-primitives",
+  "owner": "SDK maintainer",
+  "revision": "4ab46219a7aa06f4dee0b5988d9ed779818f514e",
+  "base": "a687b2eadd2116086dd5ab076a90d0ef4a8527ea",
+  "edition": "1.0.0",
+  "source": "6f930cf68d46601fdd0c345a1f58964f0e37b03b",
+  "rules": [
+    "Q33",
+    "Q34",
+    "Q36",
+    "Q37",
+    "Q38",
+    "Q39"
+  ],
+  "date": "2026-12-30",
+  "profile": "Development",
+  "level": "offline reporting",
+  "claim": "Locked namespace rendering",
+  "expected": "Reject invalid documents and return the exact namespace bytes, identity and digest through both engines.",
+  "observer": "External manifest tests compare canonical bytes, schema exit and withheld output against a literal namespace.",
+  "environment": {
+    "go": "go1.27.3 linux/amd64",
+    "go_sha256": "5f5eb6d0b2fb6aa0bb5d5f8c5f1c944e0de955c925f0111af92a9d8f79680b5b",
+    "CGO_ENABLED": 1,
+    "GOWORK": "off",
+    "GOTOOLCHAIN": "local",
+    "GOPROXY": "off",
+    "GONOPROXY": "none",
+    "GOENV": "off",
+    "GOFLAGS": "-buildvcs=false",
+    "tags": [],
+    "root_module_verified": true
+  },
+  "sha256": {
+    "go.mod": "5618c2ec8e46d7e8e905e852ae1cd35260ed2662967c5192d5a0adef4ed12c11",
+    "go.sum": "850da09208eab8055c0f59560ea2765652eef3286db946406e7d48e698cb3c06",
+    "docs/engineering-local/reporting/record.json": "e4f28f00d8f28109606229dcd976881a813207337e541a092af70bd698152ab2",
+    "manifest/native_test.go": "cef84f9d7faf3f00c6068b9c32baca205f79b197dffc9810192b26a61eceacdf",
+    "fixtures/native/helm": "b66cb19f2b31f9d427632ea6c4b4a1ff89b74ecaeaee323cd166da41a7af53bd",
+    "fixtures/native/kustomize": "a5e53d28755098b003ae2b6bff7b1650a411a366a0c800c1ea1b677e0cfff747",
+    "fixtures/native/kubeconform": "457722b36e98d7bdbc91525e594951ef5d7ea3a29da2d13b9b28a2fb8a5097b7",
+    "fixtures/native/schemas/namespace_v1.json": "324fae677b98d1a6d54340db0c334d053e8ffbafceb3f73326e41de2610d5843",
+    "fixtures/changed/schemas/namespace_v1.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+  },
+  "package": "github.com/stanimirivanov/deployment-primitives/manifest",
+  "command": "go test -count=1 -json -run '^TestLockedNative$' ./manifest",
+  "required": [
+    "package",
+    "TestLockedNative",
+    "TestLockedNative/helm",
+    "TestLockedNative/kustomize"
+  ],
+  "controls": {
+    "fault": "A substituted namespace schema caused digest mismatch in both engines.",
+    "unavailable": "Without MANIFEST_NATIVE_ROOT the parent skipped and neither child ran."
+  },
+  "runs": [
+    {
+      "scenario": "complete",
+      "exit": 0,
+      "outcomes": {
+        "package": "pass",
+        "TestLockedNative": "pass",
+        "TestLockedNative/helm": "pass",
+        "TestLockedNative/kustomize": "pass"
+      },
+      "gaps": [],
+      "verdict": "pass"
+    },
+    {
+      "scenario": "fault",
+      "exit": 1,
+      "outcomes": {
+        "package": "fail",
+        "TestLockedNative": "fail",
+        "TestLockedNative/helm": "fail",
+        "TestLockedNative/kustomize": "fail"
+      },
+      "gaps": [],
+      "verdict": "fail",
+      "messages": [
+        "TestLockedNative/helm · explicit tag: input 2: digest mismatch",
+        "TestLockedNative/kustomize · explicit tag: input 2: digest mismatch"
+      ]
+    },
+    {
+      "scenario": "unavailable",
+      "exit": 0,
+      "outcomes": {
+        "package": "pass",
+        "TestLockedNative": "skip",
+        "TestLockedNative/helm": "absent",
+        "TestLockedNative/kustomize": "absent"
+      },
+      "gaps": [
+        "TestLockedNative",
+        "TestLockedNative/helm",
+        "TestLockedNative/kustomize"
+      ],
+      "verdict": "blocked",
+      "messages": [
+        "TestLockedNative · set MANIFEST_NATIVE_ROOT to the prepared offline fixture"
+      ]
+    },
+    {
+      "scenario": "restored",
+      "exit": 0,
+      "outcomes": {
+        "package": "pass",
+        "TestLockedNative": "pass",
+        "TestLockedNative/helm": "pass",
+        "TestLockedNative/kustomize": "pass"
+      },
+      "gaps": [],
+      "verdict": "pass"
+    }
+  ],
+  "retry": "Restore the pinned namespace schema and tools, then repeat both children.",
+  "limits": "The separate H1 replay still counted two public reasons in four cases. SDK #57 and installed qualification #25 remain open.",
+  "exclusions": "No PR, CI parity, qualification or approval claim. Separate obligations and preparation in README.md.",
+  "next_owner": "SDK maintainer",
+  "replay": "README.md#replay"
+}
