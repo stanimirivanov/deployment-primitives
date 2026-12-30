@@ -346,8 +346,9 @@ func TestLaunchContentionWithEarlierContext(t *testing.T) {
 			s.Stdin = make([]byte, 4<<20)
 			s.MaxStdin = int64(len(s.Stdin))
 			s.Cleanup = 75 * time.Millisecond
-			const total = 150 * time.Millisecond
-			ctx, cancel := context.WithTimeout(t.Context(), total)
+			// Leave room for the race-instrumented 4 MiB copy before the
+			// cleanup cutoff. The parent still expires before the command.
+			ctx, cancel := context.WithTimeout(t.Context(), 750*time.Millisecond)
 			defer cancel()
 			want := context.DeadlineExceeded
 			if mode == "canceled" {
@@ -369,8 +370,8 @@ func TestLaunchContentionWithEarlierContext(t *testing.T) {
 					}
 					cancel()
 				}
-				// Keep the fork blocked for one full budget past the deadline.
-				time.Sleep(time.Until(deadline.Add(total)))
+				// Keep the original 150 ms hold beyond the parent deadline.
+				time.Sleep(time.Until(deadline.Add(150 * time.Millisecond)))
 			}()
 			start := time.Now()
 			result, err := process.Run(ctx, s.spec())
