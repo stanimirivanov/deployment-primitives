@@ -270,9 +270,16 @@ func TestLostReplyMigrationEvidence(t *testing.T) {
 			next: "recheck active request, phase, ledger and fence", recommendation: "propose-completion",
 			proposal: "propose migration completion for request-a at rv-7", references: "FMigration-v1",
 			prohibited: "job,transaction,migration,progress,phase,ref,activate,publish"},
-		repeat: "repeat ledger read", absence: "read commit history", review: "review original release", attribution: "read transaction attribution", conflict: "compare ledger",
+		repeat: "repeat ledger read", absence: "read commit history", attribution: "read transaction attribution", conflict: "compare ledger",
 	}
 	checks.run(t)
+	t.Run("A06 unsent migration", func(t *testing.T) {
+		// The reviewed migration ID is known before dispatch.
+		h := history{negative: true, unsent: true}
+		checkDecision(t, checks.read(h), recovery.Missing, "recover-evidence", "read commit history", "absent")
+		h.writersExcluded = true
+		checkDecision(t, checks.read(h), recovery.Missing, "review-before-execution", "review original release", "absent")
+	})
 	read := func(p *progress, l ledger) report { return readMigration(want, reviewed, history{}, "rv-7", p, l) }
 	t.Run("A05 incomplete release binding", func(t *testing.T) {
 		w := want
