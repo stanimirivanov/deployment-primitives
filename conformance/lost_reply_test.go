@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stanimirivanov/deployment-primitives/effects"
 	"github.com/stanimirivanov/deployment-primitives/identity"
 	"github.com/stanimirivanov/deployment-primitives/internal/assessment"
 	"github.com/stanimirivanov/deployment-primitives/recovery"
@@ -96,7 +97,7 @@ func (d *differences) input(original recovery.Binding, h history, observations [
 func (d differences) transcript(a assessment.Result, h history, ref, prohibited string) report {
 	for _, reason := range a.Reasons {
 		switch reason {
-		case "changed.existence", "changed.dispatch", "interrupted", "absent", "ack-only", "missing.ack", "changed.ack", "changed.binding", "missing.version", "stale.version", "missing.progress":
+		case "changed.existence", "changed.dispatch", "interrupted", "absent", "ack-only", "missing.ack", "changed.ack", "changed.binding", "missing.version", "stale.version", "missing.progress", "unknown.comparison":
 			d.holds = append(d.holds, reason)
 		}
 	}
@@ -106,6 +107,39 @@ func (d differences) transcript(a assessment.Result, h history, ref, prohibited 
 	return report{request: a.Original.RequestDigest, attempt: a.Original.Attempt, effect: a.Original.UID,
 		state: a.State, reasons: d.reasons(), authority: "held", recommendation: a.Recommendation,
 		references: ref, prohibited: prohibited}
+}
+
+func TestUnknownComparisonReports(t *testing.T) {
+	held := assessment.Result{
+		Original: recovery.Binding{RequestDigest: "request-a", Attempt: "attempt-a", UID: "root-a"},
+		State:    recovery.Inconclusive, Reasons: []string{"unknown.comparison"},
+		Recommendation: "hold", Next: effects.Effect{Kind: effects.Read, Scope: "intent"},
+	}
+	root := rootReport(held, differences{}, history{})
+	held.Original.UID = "migration-a"
+	migration := migrationReport(held, differences{}, differences{}, history{})
+	for _, tc := range []struct {
+		got          report
+		effect, next string
+	}{
+		{root, "root-a", "review original session"},
+		{migration, "migration-a", "compare protected request"},
+	} {
+		r := tc.got
+		if r.state != recovery.Inconclusive || r.effect != tc.effect || r.request != "request-a" || r.attempt != "attempt-a" ||
+			r.authority != "held" || r.recommendation != "hold" || r.proposal != "" || r.reasons != "unknown.comparison" ||
+			r.next != tc.next || r.references == "" || r.prohibited == "" {
+			t.Errorf("incomplete refusal: %+v", r)
+		}
+	}
+	w, original := rootControl()
+	if got := readRoot(w, history{}, original); got.proposal != "recover root-a, submission none, sync held" {
+		t.Fatal("root failed to restore", got)
+	}
+	release, p, reviewed, ledger := migrationControl()
+	if got := readMigration(release, reviewed, history{}, "rv-7", &p, ledger); got.proposal != "propose migration completion for request-a at rv-7" {
+		t.Fatal("migration failed to restore", got)
+	}
 }
 
 // Compare the full result on every repeat, including secondary reasons.

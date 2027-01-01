@@ -124,6 +124,10 @@ func assessRoot(want rootIdentity, h history, observations ...rootObservation) (
 
 func readRoot(want rootIdentity, h history, observations ...rootObservation) report {
 	a, d := assessRoot(want, h, observations...)
+	return rootReport(a, d, h)
+}
+
+func rootReport(a assessment.Result, d differences, h history) report {
 	r := d.transcript(a, h, "PRoot-v1", "create,adopt,replace,sync,grant,reserve,child,namespace,progress")
 	switch a.Next.Scope {
 	case "identity":
@@ -132,7 +136,7 @@ func readRoot(want rootIdentity, h history, observations ...rootObservation) rep
 		r.next = "read attribution"
 	case "observation":
 		r.next = "repeat observer read"
-	case "dispatch":
+	case "dispatch", "intent":
 		r.next = "review original session"
 	case "history":
 		r.next = "read root history"

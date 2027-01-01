@@ -224,9 +224,14 @@ func readMigration(want releaseIdentity, reviewed ledger, h history, version str
 	}
 	d.holds = append(d.holds, pd.gaps...)
 	d.holds = append(d.holds, pd.holds...)
-	a := assessment.Assess(in)
+	return migrationReport(assessment.Assess(in), d, pd, h)
+}
+
+func migrationReport(a assessment.Result, d, pd differences, h history) report {
 	r := d.transcript(a, h, "FMigration-v1", "job,transaction,migration,progress,phase,ref,activate,publish")
 	switch a.Next.Scope {
+	case "intent":
+		r.next = "compare protected request"
 	case "identity":
 		r.next = "compare ledger"
 		if len(pd.conflicts) > 0 {

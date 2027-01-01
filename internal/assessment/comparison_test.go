@@ -7,6 +7,40 @@ import (
 	"github.com/stanimirivanov/deployment-primitives/recovery"
 )
 
+func TestRefuseSubstitutedEvidence(t *testing.T) {
+	b := recovery.Binding{RequestDigest: "request-a", Target: "target-a", Writer: "writer-a", UID: "uid-a", Attempt: "attempt-a"}
+	for _, tc := range []struct {
+		name   string
+		change func(*Input)
+	}{
+		{"foreign row", func(in *Input) { in.Observations[0].Attempt = "attempt-b" }},
+		{"lost UID", func(in *Input) { in.Observations[0].UID = "" }},
+		{"foreign reply", func(in *Input) { in.Accepted.Writer = "writer-b" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ack, read := b, b
+			in := Input{Original: b, Accepted: &ack, Observations: []Observation{{Binding: read, Verified: true}}, Mode: ResultOnly, Current: true}
+			facts, refs := evidence(in)
+			old := recovery.CompareEvidence(b, facts...)
+			tc.change(&in)
+			if got := assess(in, old, refs); got.Recommendation != "hold" || got.State != recovery.Inconclusive {
+				t.Fatal("reused labels after substitution", got)
+			}
+			ack, in.Observations[0].Binding = b, b
+			if got := Assess(in); got.Recommendation != "recover-original-result" {
+				t.Fatal("failed restoration", got)
+			}
+		})
+	}
+	b.UID = ""
+	in := Input{Original: b, Mode: ResultOnly, Absent: true, NoDispatch: true, WritersExcluded: true}
+	_, refs := evidence(in)
+	missing := recovery.Comparison{Original: b, State: recovery.Missing, Next: recovery.ReadHistory, Reasons: []recovery.Reason{"absent"}, References: refs}
+	if got := assess(in, missing, refs); got.Recommendation != "hold" {
+		t.Fatal("invented absence without UID", got)
+	}
+}
+
 func TestRefuseUnexpectedComparison(t *testing.T) {
 	b := recovery.Binding{RequestDigest: "request-a", Target: "target-a", Writer: "writer-a", UID: "uid-a", Attempt: "attempt-a"}
 	read := recovery.Binding{RequestDigest: "request-a", Target: "target-a", Writer: "writer-a", UID: "uid-a", Attempt: "attempt-a"}

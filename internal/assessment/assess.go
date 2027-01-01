@@ -209,15 +209,19 @@ func recognized(in Input, c recovery.Comparison, refs []string) bool {
 			in.Absent || in.Interrupted || in.NoDispatch || len(in.Observations) == 0 {
 			return false
 		}
+		// A stale result can carry the same labels after a source changes.
+		// Bind each positive assertion to the actual input using Classify.
 		for _, row := range in.Observations {
-			if !row.Verified {
+			obs := recovery.Observations{Accepted: in.Accepted, Proof: &row.Binding}
+			if !row.Verified || recovery.Classify(in.Original, obs) != recovery.Matching {
 				return false
 			}
 		}
 		return true
 	case recovery.Missing:
 		return c.Next == recovery.ReadHistory && slices.Equal(c.Reasons, []recovery.Reason{"absent"}) &&
-			in.Absent && !in.Interrupted && !in.PreviouslyVerified && in.Accepted == nil && len(in.Observations) == 0
+			in.Absent && !in.Interrupted && !in.PreviouslyVerified && in.Accepted == nil && len(in.Observations) == 0 &&
+			recovery.Classify(in.Original, recovery.Observations{}) == recovery.Missing
 	case recovery.Conflicting:
 		return c.Next == recovery.ReadIdentity && len(c.Reasons) > 0
 	case recovery.Inconclusive:
