@@ -28,6 +28,7 @@ func TestLostReplyPerfeng(t *testing.T) {
 	}{
 		{"original", func(o *rootObservation) {}, "recover root-a, submission none, sync held"},
 		{"replacement", func(o *rootObservation) { o.uid = "root-b" }, "compare identity"},
+		{"A08 changed UID without owner", func(o *rootObservation) { o.uid = "root-b"; o.ownerUID = "" }, "compare identity"},
 		{"target", func(o *rootObservation) { o.cluster = "cluster-b" }, "compare identity"},
 		{"project", func(o *rootObservation) { o.project = "project-b" }, "compare identity"},
 		{"writer", func(o *rootObservation) { o.creator = "creator-b" }, "compare identity"},
@@ -61,15 +62,31 @@ func TestLostReplyPerfeng(t *testing.T) {
 	}
 }
 
+func rootDifferences(want rootIdentity, o rootObservation) differences {
+	var d differences
+	d.compare("cluster", want.cluster, o.cluster)
+	d.compare("project", want.project, o.project)
+	d.compare("guard", want.guard, o.guard)
+	d.compare("descriptor", want.descriptor, o.descriptor)
+	d.compare("preview", want.diff, o.diff)
+	d.compare("name", want.name, o.name)
+	d.compare("spec", want.spec, o.spec)
+	d.compare("creator", want.creator, o.creator)
+	d.compare("uid", want.uid, o.uid)
+	d.compare("owner", want.creator, o.ownerUID)
+	return d
+}
+
 func readRoot(want rootIdentity, o *rootObservation) string {
 	if o == nil {
 		return "repeat observer read"
 	}
-	if want.uid == "" || o.uid == "" || o.ownerUID == "" {
-		return "read attribution"
-	}
-	if o.rootIdentity != want || o.ownerUID != want.creator {
+	d := rootDifferences(want, *o)
+	if len(d.conflicts) > 0 {
 		return "compare identity"
+	}
+	if len(d.gaps) > 0 {
+		return "read attribution"
 	}
 	if !o.currentApproval || !o.continuousGuard || !o.cleanMetadata || !o.inventoryRead || o.children != 0 || o.namespaces != 0 || o.syncRequested {
 		return "review hold"

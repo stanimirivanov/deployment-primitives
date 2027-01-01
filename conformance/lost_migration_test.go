@@ -48,6 +48,8 @@ func TestLostReplyFleetIQ(t *testing.T) {
 		{"schema alone", func(p *progress, l *ledger) { l.originalIntent = "" }, "read transaction attribution"},
 		{"other intent", func(p *progress, l *ledger) { l.originalIntent = "intent-b" }, "compare ledger"},
 		{"different database", func(p *progress, l *ledger) { l.database = "db-b" }, "compare ledger"},
+		{"A08 progress database without version", func(p *progress, l *ledger) { p.database = "db-b"; p.version = "" }, "compare protected request"},
+		{"A08 ledger database without attribution", func(p *progress, l *ledger) { l.database = "db-b"; l.originalIntent = "" }, "compare ledger"},
 		{"commit unknown", func(p *progress, l *ledger) { l.committed = false }, "read transaction attribution"},
 		{"missing version", func(p *progress, l *ledger) { p.version = "" }, "read protected progress"},
 		{"approvedReplacement", func(p *progress, l *ledger) { p.approvedReplacement = false }, "verify takeover"},
@@ -75,21 +77,60 @@ func TestLostReplyFleetIQ(t *testing.T) {
 	}
 }
 
+func progressDifferences(want releaseIdentity, intent string, p progress) differences {
+	var d differences
+	d.compare("request", want.request, p.request)
+	d.compare("candidate", want.candidate, p.candidate)
+	d.compare("principal", want.principal, p.principal)
+	d.compare("cluster", want.cluster, p.cluster)
+	d.compare("progress.database", want.database, p.database)
+	d.compare("dataPVC", want.dataPVC, p.dataPVC)
+	d.compare("walPVC", want.walPVC, p.walPVC)
+	d.compare("revision", want.revision, p.revision)
+	d.compare("intent", intent, p.intent)
+	if p.version == "" {
+		d.gaps = append(d.gaps, "missing.version")
+	}
+	return d
+}
+
+func ledgerDifferences(want ledger, l ledger) differences {
+	var d differences
+	d.compare("ledger.database", want.database, l.database)
+	d.compare("schema", want.schema, l.schema)
+	d.compare("migration", want.migration, l.migration)
+	d.compare("attribution", want.originalIntent, l.originalIntent)
+	if !l.committed {
+		d.gaps = append(d.gaps, "missing.commit")
+	}
+	return d
+}
+
 func readMigration(want releaseIdentity, reviewed ledger, p *progress, l *ledger) string {
-	if p == nil || p.version == "" {
+	var pd, ld differences
+	if p != nil {
+		pd = progressDifferences(want, reviewed.originalIntent, *p)
+	}
+	if l != nil {
+		ld = ledgerDifferences(reviewed, *l)
+	}
+	if len(pd.conflicts) > 0 {
+		return "compare protected request"
+	}
+	if len(ld.conflicts) > 0 || (l != nil && l.database != "" && l.database != want.database) {
+		return "compare ledger"
+	}
+	if len(ld.gaps) > 0 {
+		return "read transaction attribution"
+	}
+	if p == nil || len(pd.gaps) > 0 {
 		return "read protected progress"
 	}
-	if p.releaseIdentity != want || !p.active || p.completed != "maintenance" || p.pending != "migration" || p.intent != reviewed.originalIntent {
+	if !p.active || p.completed != "maintenance" || p.pending != "migration" {
 		return "compare protected request"
 	}
 	if l == nil {
 		return "repeat ledger read"
-	}
-	if !l.committed || l.originalIntent == "" {
-		return "read transaction attribution"
-	}
-	if *l != reviewed || l.database != want.database {
-		return "compare ledger"
 	}
 	if !p.approvedReplacement || !p.exclusive || !p.fenced || !p.workloadAccounted || !p.databaseClosed || !p.launchClosed || !p.activationClosed {
 		return "verify takeover"
