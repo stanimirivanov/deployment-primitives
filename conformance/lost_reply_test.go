@@ -130,11 +130,11 @@ func checkDecision(t *testing.T, got report, state recovery.EvidenceState, recom
 // Both owners specified the same distinctions for missing observations.
 // Keep their concrete proof records and expected reads separate.
 type historyChecks[T comparable] struct {
-	read                                           func(history, ...T) report
-	original, changed, partial                     T
-	ack                                            recovery.Binding
-	success                                        report
-	repeat, absence, review, attribution, conflict string
+	read                                   func(history, ...T) report
+	original, changed, partial             T
+	ack                                    recovery.Binding
+	success                                report
+	repeat, absence, attribution, conflict string
 }
 
 func (c historyChecks[T]) run(t *testing.T) {
@@ -161,8 +161,6 @@ func (c historyChecks[T]) run(t *testing.T) {
 	t.Run("A06 completed negative", func(t *testing.T) {
 		checkDecision(t, read(history{negative: true}), recovery.Missing, "recover-evidence", c.absence, "absent")
 		checkDecision(t, read(history{negative: true, previouslyVerified: true}), recovery.Conflicting, "reconcile-conflict", c.conflict, "absent,changed.existence")
-		checkDecision(t, read(history{negative: true, unsent: true}), recovery.Missing, "recover-evidence", c.absence, "absent")
-		checkDecision(t, read(history{negative: true, unsent: true, writersExcluded: true}), recovery.Missing, "review-before-execution", c.review, "absent")
 		checkDecision(t, read(history{negative: true, ack: &c.ack}), recovery.Inconclusive, "repeat-observation", c.repeat, "absent,ack-only")
 	})
 	t.Run("A07 interrupted", func(t *testing.T) {

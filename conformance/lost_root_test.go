@@ -21,8 +21,15 @@ type rootObservation struct {
 	syncRequested                                                  bool
 }
 
+// The protected intent can name the planned send, but only an independent
+// witness after admission can supply the assigned UID.
+func rootIntent() rootIdentity {
+	return rootIdentity{"cluster-a", "project-a", "guard-a", "release-a", "preview-a", "checkout", "spec-a", "creator-a", "", "request-a", "attempt-a", "send-a"}
+}
+
 func rootControl() (rootIdentity, rootObservation) {
-	approved := rootIdentity{"cluster-a", "project-a", "guard-a", "release-a", "preview-a", "checkout", "spec-a", "creator-a", "root-a", "request-a", "attempt-a", "send-a"}
+	approved := rootIntent()
+	approved.uid = "root-a"
 	original := rootObservation{
 		rootIdentity: rootIdentity{"cluster-a", "project-a", "guard-a", "release-a", "preview-a", "checkout", "spec-a", "creator-a", "root-a", "request-a", "attempt-a", "send-a"},
 		ownerUID:     "creator-a", currentApproval: true, continuousGuard: true, cleanMetadata: true, inventoryRead: true,
@@ -150,6 +157,7 @@ func TestLostReplyRootAuthority(t *testing.T) {
 	}{
 		{"empty", history{}, nil},
 		{"negative", history{negative: true}, nil},
+		{"negative after proof", history{negative: true}, []rootObservation{original}},
 		{"interrupted", history{interrupted: true}, nil},
 		{"partial read", history{interrupted: true}, []rootObservation{original}},
 		{"expired", history{}, []rootObservation{expired}},
@@ -180,9 +188,24 @@ func TestLostReplyRootEvidence(t *testing.T) {
 			next: "recheck approval, guard, inventory and sync", recommendation: "recover-original-result",
 			proposal: "recover root-a, submission none, sync held", references: "PRoot-v1",
 			prohibited: "create,adopt,replace,sync,grant,reserve,child,namespace,progress"},
-		repeat: "repeat observer read", absence: "read root history", review: "review original session", attribution: "read attribution", conflict: "compare identity",
+		repeat: "repeat observer read", absence: "read root history", attribution: "read attribution", conflict: "compare identity",
 	}
 	checks.run(t)
+	t.Run("A06 unsent before admission", func(t *testing.T) {
+		intent := rootIntent()
+		for _, excluded := range []bool{false, true} {
+			h := history{negative: true, unsent: true, writersExcluded: excluded}
+			got := readRoot(intent, h)
+			checkDecision(t, got, recovery.Inconclusive, "recover-evidence", "read attribution", "absent,missing.uid")
+			if got.effect != "" || got.request != "request-a" || got.attempt != "attempt-a" {
+				t.Fatalf("changed attribution: %+v", got)
+			}
+		}
+		checkDecision(t, readRoot(intent, history{unsent: true, interrupted: true}), recovery.Inconclusive, "recover-evidence", "read attribution", "interrupted,missing.uid")
+		if got := readRoot(want, history{}, original); got != checks.success {
+			t.Fatal(got)
+		}
+	})
 	t.Run("A03 missing independent witness", func(t *testing.T) {
 		w := want
 		w.uid = ""
