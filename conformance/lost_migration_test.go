@@ -404,6 +404,53 @@ func TestLostReplyMigrationEvidence(t *testing.T) {
 		p.prepared, p.launchClosed = false, false
 		checkDecision(t, read(&p, original), recovery.Matching, "reestablish-authority", "verify takeover", "launch.open,prepared")
 	})
+	other, incomplete, terminal := pending, pending, pending
+	other.pending, incomplete.completed, terminal.active = "activation", "", false
+	for _, tc := range []struct {
+		name             string
+		snapshot         progress
+		version, reasons string
+		reread           bool
+	}{
+		{"pending current", pending, "rv-7", "", false},
+		{"pending drift", pending, "rv-8", "stale.version", true},
+		{"pending unversioned", pending, "", "missing.version", true},
+		{"other current", other, "rv-7", "phase.pending", false},
+		{"other drift", other, "rv-8", "phase.pending,stale.version", true},
+		{"other unversioned", other, "", "missing.version,phase.pending", true},
+		{"prefix current", incomplete, "rv-7", "phase.prefix", false},
+		{"prefix drift", incomplete, "rv-8", "phase.prefix,stale.version", true},
+		{"prefix unversioned", incomplete, "", "missing.version,phase.prefix", true},
+		{"terminal current", terminal, "rv-7", "terminal", false},
+		{"terminal drift", terminal, "rv-8", "stale.version,terminal", false},
+		{"terminal unversioned", terminal, "", "missing.version,terminal", false},
+	} {
+		t.Run("A14 "+tc.name, func(t *testing.T) {
+			p := tc.snapshot
+			p.version = tc.version
+			before := p
+			got := read(&p, original)
+			if p != before || got.attempt != "attempt-a" || got.effect != "migration-a" {
+				t.Fatalf("changed progress or attribution: %+v", got)
+			}
+			switch {
+			case tc.reread:
+				checkDecision(t, got, recovery.Matching, "recover-evidence", "read protected progress", tc.reasons)
+			case tc.reasons != "":
+				checkDecision(t, got, recovery.Matching, "hold", "compare protected request", tc.reasons)
+			case got != checks.success:
+				t.Fatal(got)
+			}
+			if restored := read(&pending, original); restored != checks.success {
+				t.Fatal(restored)
+			}
+		})
+	}
+	t.Run("A14 conflict before stale phase", func(t *testing.T) {
+		p := other
+		p.database, p.version = "db-b", "rv-8"
+		checkDecision(t, read(&p, original), recovery.Conflicting, "reconcile-conflict", "compare protected request", "changed.progress.database,phase.pending,stale.version")
+	})
 	t.Run("A14 progress invalidation", func(t *testing.T) {
 		p := pending
 		p.version = "rv-8"

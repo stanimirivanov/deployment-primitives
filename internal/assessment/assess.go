@@ -89,6 +89,7 @@ func Assess(in Input) Result {
 		checkProgress(in, reasons)
 	}
 	r := Result{Original: in.Original, State: state, Current: in.Current, Reasons: slices.Sorted(maps.Keys(reasons))}
+	refreshVersion := reasons["missing.version"] || reasons["stale.version"]
 	switch {
 	case state == recovery.Conflicting:
 		return r.read("identity", "reconcile-conflict")
@@ -106,9 +107,9 @@ func Assess(in Input) Result {
 		return r.read("history", "recover-evidence")
 	case reasons["unknown.mode"] || reasons["unexpected.progress"]:
 		return r.read("intent", "hold")
-	case reasons["terminal"] || reasons["not-pending"]:
+	case reasons["terminal"] || (reasons["not-pending"] && !refreshVersion):
 		return r.read("progress", "hold")
-	case reasons["missing.progress"] || reasons["incomplete.progress"] || reasons["missing.progress-request"] || reasons["missing.version"] || reasons["stale.version"]:
+	case refreshVersion || reasons["missing.progress"] || reasons["incomplete.progress"] || reasons["missing.progress-request"]:
 		return r.read("progress", "recover-evidence")
 	case !in.Current:
 		return r.read("authority", "reestablish-authority")
