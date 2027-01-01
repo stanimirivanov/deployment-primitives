@@ -1,6 +1,7 @@
 package conformance_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stanimirivanov/deployment-primitives/recovery"
@@ -80,6 +81,7 @@ func (d *differences) rootDifferences(want rootIdentity, o rootObservation) {
 	d.compare("attempt", want.attempt, o.attempt)
 	d.compare("send", want.send, o.send)
 	d.compare("owner", want.creator, o.ownerUID)
+	d.witness("owner", o.creator)
 }
 
 func (i rootIdentity) binding() recovery.Binding {
@@ -90,6 +92,9 @@ func readRoot(want rootIdentity, h history, observations ...rootObservation) rep
 	var d differences
 	// A negative read still needs a complete, independently retained binding.
 	d.rootDifferences(want, rootObservation{rootIdentity: want, ownerUID: want.creator})
+	if h.ack != nil && strings.TrimSpace(want.creator) == "" {
+		d.witness("owner", h.ack.Writer)
+	}
 	var proofs []recovery.Binding
 	for _, o := range observations {
 		d.rootDifferences(want, o)
@@ -157,6 +162,32 @@ func TestLostReplyRootEvidence(t *testing.T) {
 		o := original
 		o.uid, o.ownerUID = "root-b", ""
 		checkDecision(t, readRoot(want, history{}, o), recovery.Conflicting, "reconcile-conflict", "compare identity", "changed.uid,missing.owner")
+	})
+	t.Run("A08 disagreeing UID witnesses without retained UID", func(t *testing.T) {
+		w, other := want, original
+		w.uid, other.uid = "", "root-b"
+		for _, batch := range [][]rootObservation{{original, other}, {other, original, other}} {
+			checkDecision(t, readRoot(w, history{}, batch...), recovery.Conflicting, "reconcile-conflict", "compare identity", "changed.uid,missing.uid")
+		}
+		checkDecision(t, readRoot(w, history{}, original, original), recovery.Inconclusive, "recover-evidence", "read attribution", "missing.uid")
+		if got := readRoot(want, history{}, original); got != checks.success {
+			t.Fatal(got)
+		}
+	})
+	t.Run("A08 inconsistent creator and owner without writer pin", func(t *testing.T) {
+		w, o := want, original
+		w.creator, o.ownerUID = "", "creator-b"
+		checkDecision(t, readRoot(w, history{}, o), recovery.Conflicting, "reconcile-conflict", "compare identity", "changed.owner,missing.creator,missing.owner")
+		o.ownerUID = "creator-a"
+		checkDecision(t, readRoot(w, history{}, o), recovery.Inconclusive, "recover-evidence", "read attribution", "missing.creator,missing.owner")
+	})
+	t.Run("A08 acknowledgement contradiction survives guard drift", func(t *testing.T) {
+		w, o := want, original
+		w.uid, o.uid = "", "root-b"
+		h := history{ack: &checks.ack}
+		checkDecision(t, readRoot(w, h, o), recovery.Conflicting, "reconcile-conflict", "compare identity", "changed.binding,missing.uid")
+		o.guard = "guard-b"
+		checkDecision(t, readRoot(w, h, o), recovery.Conflicting, "reconcile-conflict", "compare identity", "changed.binding,changed.guard,missing.uid")
 	})
 	t.Run("A11 expired approval", func(t *testing.T) {
 		o := original

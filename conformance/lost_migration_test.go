@@ -164,6 +164,17 @@ func readMigration(want releaseIdentity, reviewed ledger, h history, version str
 	d.compare("ledger.database", want.database, reviewed.database)
 	d.compare("ledger.principal", want.principal, reviewed.principal)
 	d.ledgerDifferences(reviewed, reviewed)
+	if h.ack != nil {
+		if strings.TrimSpace(reviewed.database) == "" {
+			d.witness("ledger.database", h.ack.Target)
+		}
+		if strings.TrimSpace(reviewed.principal) == "" {
+			d.witness("ledger.principal", h.ack.Writer)
+		}
+		if strings.TrimSpace(reviewed.request) == "" {
+			d.witness("transaction.request", h.ack.RequestDigest)
+		}
+	}
 	var proofs []recovery.Binding
 	for _, l := range rows {
 		d.ledgerDifferences(reviewed, l)
@@ -174,6 +185,21 @@ func readMigration(want releaseIdentity, reviewed ledger, h history, version str
 		pd.gaps = append(pd.gaps, "missing.progress")
 	} else {
 		pd = progressDifferences(want, reviewed.originalIntent, *p)
+		// Where the original reference is missing, progress and transaction
+		// evidence can still disagree. A known progress mismatch already
+		// has its own diagnostic and takes priority for the next read.
+		if strings.TrimSpace(want.database) == "" {
+			d.witness("ledger.database", p.database)
+		}
+		if strings.TrimSpace(want.principal) == "" {
+			d.witness("ledger.principal", p.principal)
+		}
+		if strings.TrimSpace(want.request) == "" {
+			d.witness("transaction.request", p.request)
+		}
+		if strings.TrimSpace(reviewed.originalIntent) == "" {
+			d.witness("attribution", p.intent)
+		}
 		if strings.TrimSpace(version) == "" || strings.TrimSpace(p.version) == "" {
 			pd.gaps = append(pd.gaps, "missing.version")
 		} else if p.version != version {
@@ -204,6 +230,9 @@ func readMigration(want releaseIdentity, reviewed ledger, h history, version str
 	case state == recovery.Inconclusive:
 		return r.answer("repeat-observation", "repeat ledger read", "")
 	case state == recovery.Missing:
+		if p != nil && !p.active {
+			return r.answer("hold", "compare protected request", "")
+		}
 		if h.unsent && h.writersExcluded {
 			return r.answer("review-before-execution", "review original release", "")
 		}
@@ -262,6 +291,35 @@ func TestLostReplyMigrationEvidence(t *testing.T) {
 		checkDecision(t, read(nil, l), recovery.Conflicting, "reconcile-conflict", "compare ledger", "changed.ledger.database,missing.attribution,missing.progress")
 		checkDecision(t, read(&p, l), recovery.Conflicting, "reconcile-conflict", "compare protected request", "changed.ledger.database,changed.progress.database,missing.attribution,missing.version")
 	})
+	t.Run("A08 disagreeing commits without retained attempt", func(t *testing.T) {
+		w := reviewed
+		w.attempt = ""
+		for _, batch := range [][]ledger{{original, changed}, {changed, original, changed}} {
+			checkDecision(t, readMigration(want, w, history{}, "rv-7", &pending, batch...), recovery.Conflicting, "reconcile-conflict", "compare ledger", "changed.attempt,missing.attempt")
+		}
+		for _, batch := range [][]ledger{{original}, {original, original}} {
+			checkDecision(t, readMigration(want, w, history{}, "rv-7", &pending, batch...), recovery.Inconclusive, "recover-evidence", "read transaction attribution", "missing.attempt")
+		}
+		if got := read(&pending, original); got != checks.success {
+			t.Fatal(got)
+		}
+	})
+	t.Run("A08 contradictory request and ledger without reviewed database", func(t *testing.T) {
+		w, l := reviewed, original
+		w.database, l.database = "", "db-b"
+		checkDecision(t, readMigration(want, w, history{}, "rv-7", &pending, l), recovery.Conflicting, "reconcile-conflict", "compare ledger", "changed.ledger.database,missing.ledger.database")
+		checkDecision(t, readMigration(want, w, history{}, "rv-7", &pending, original), recovery.Inconclusive, "recover-evidence", "read transaction attribution", "missing.ledger.database")
+	})
+	t.Run("A08 inconsistent protected and committed intent without retained intent", func(t *testing.T) {
+		w, l := reviewed, original
+		w.originalIntent, l.originalIntent = "", "intent-b"
+		checkDecision(t, readMigration(want, w, history{}, "rv-7", &pending, l), recovery.Conflicting, "reconcile-conflict", "compare ledger", "changed.attribution,missing.attribution,missing.intent")
+	})
+	t.Run("A08 reply contradicts release without reviewed database", func(t *testing.T) {
+		w, ack := reviewed, checks.ack
+		w.database, ack.Target = "", "db-b"
+		checkDecision(t, readMigration(want, w, history{ack: &ack}, "rv-7", &pending), recovery.Conflicting, "reconcile-conflict", "compare ledger", "ack-only,changed.ledger.database,interrupted,missing.ledger.database")
+	})
 	t.Run("A11 expired approval", func(t *testing.T) {
 		p := pending
 		p.approvedReplacement = false
@@ -288,6 +346,7 @@ func TestLostReplyMigrationEvidence(t *testing.T) {
 		p = pending
 		p.active = false
 		checkDecision(t, read(&p, original), recovery.Matching, "hold", "compare protected request", "terminal")
+		checkDecision(t, readMigration(want, reviewed, history{negative: true, unsent: true, writersExcluded: true}, "rv-7", &p), recovery.Missing, "hold", "compare protected request", "absent,terminal")
 		p = pending
 		p.request = "request-b"
 		checkDecision(t, read(&p, original), recovery.Conflicting, "reconcile-conflict", "compare protected request", "changed.request")

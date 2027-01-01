@@ -13,14 +13,32 @@ import (
 // erase a gap in a different field, or vice versa.
 type differences struct {
 	conflicts, gaps, holds []string
+	witnesses              map[string]string
 }
 
 func (d *differences) compare(field, want, got string) {
-	switch identity.Match(map[string]string{field: want}, map[string]string{field: got}) {
-	case identity.Mismatch:
-		d.conflicts = append(d.conflicts, "changed."+field)
-	case identity.Missing:
+	if strings.TrimSpace(want) == "" || strings.TrimSpace(got) == "" {
 		d.gaps = append(d.gaps, "missing."+field)
+	}
+	d.witness(field, want, got)
+}
+
+// Agreement between witnesses never fills an absent original field.
+// The first known value is used solely to detect contradictions.
+func (d *differences) witness(field string, values ...string) {
+	if d.witnesses == nil {
+		d.witnesses = make(map[string]string)
+	}
+	for _, v := range values {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		first, ok := d.witnesses[field]
+		if !ok {
+			d.witnesses[field] = v
+		} else if identity.Match(map[string]string{field: first}, map[string]string{field: v}) == identity.Mismatch {
+			d.conflicts = append(d.conflicts, "changed."+field)
+		}
 	}
 }
 
@@ -90,7 +108,9 @@ func (d *differences) evidence(want recovery.Binding, h history, proofs []recove
 		observation.Proof = &proofs[i]
 		state = recovery.Classify(want, observation)
 		incomplete = incomplete || state == recovery.Inconclusive
-		if state == recovery.Conflicting && len(d.conflicts) == 0 {
+		// Check the reply against each proof even if another field has
+		// already conflicted. This comparison can only add a refusal.
+		if h.ack != nil && recovery.Classify(*h.ack, recovery.Observations{Proof: &proofs[i]}) == recovery.Conflicting {
 			d.conflicts = append(d.conflicts, "changed.binding")
 		}
 	}
@@ -184,7 +204,7 @@ func (c historyChecks[T]) run(t *testing.T) {
 	t.Run("A08 acknowledgement conflict and gap", func(t *testing.T) {
 		ack := c.ack
 		ack.Writer = "writer-b"
-		checkDecision(t, read(history{ack: &ack}, c.partial), recovery.Conflicting, "reconcile-conflict", c.conflict, "changed.ack,missing.attempt")
+		checkDecision(t, read(history{ack: &ack}, c.partial), recovery.Conflicting, "reconcile-conflict", c.conflict, "changed.ack,changed.binding,missing.attempt")
 	})
 	t.Run("A09 duplicate", func(t *testing.T) {
 		if got := read(history{}, c.original, c.original); got != c.success {
