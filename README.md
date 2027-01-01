@@ -467,6 +467,16 @@ No result authorizes dispatch. Keep missing, conflicting and inconclusive
 evidence held for local reconciliation. Each owner retains its own checks
 and decides whether to return the original result. No storage format changes.
 
+### Compare several observations
+
+Use the proposed [recovery.CompareEvidence](docs/recovery/v1/interface.md)
+when the caller must reconcile several facts about one original effect.
+An empty set is inconclusive. Only an explicit completed negative read
+can establish absence. The existing Classify contract above is unchanged.
+Run the [examples](recovery/compare_test.go) with
+`go test -run ExampleCompareEvidence ./recovery`. Receiver adoption and
+dependency changes require separate decisions under [ADR 0004](docs/adr/0004-recovery-interface.md).
+
 ### Internal assessment after a lost reply
 
 The [internal assessment](internal/assessment/assess.go) serves the two
@@ -475,8 +485,9 @@ The [internal assessment](internal/assessment/assess.go) serves the two
 `go test -count=1 ./internal/assessment ./conformance ./recovery`.
 Each caller validates native records, supplies a bounded set of checked
 facts and translates the returned read scope and reasons into its own
-operational language. The assessment uses the existing classifier for each
-proof. It compares all known identities even if the original lacks a field.
+operational language. The assessment delegates identity comparison to
+CompareEvidence, which uses Classify to check each proof against intent.
+It compares all known identities even if the original lacks a field.
 Observed values never fill that gap. Duplicate or reordered proofs leave
 the decision and sorted reason identifiers unchanged.
 

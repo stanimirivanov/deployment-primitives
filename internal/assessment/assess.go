@@ -5,10 +5,10 @@ package assessment
 import (
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/stanimirivanov/deployment-primitives/effects"
-	"github.com/stanimirivanov/deployment-primitives/identity"
 	"github.com/stanimirivanov/deployment-primitives/recovery"
 )
 
@@ -145,104 +145,81 @@ func checkProgress(in Input, reasons map[string]bool) {
 	}
 }
 
-// A field can contradict an earlier witness even when absent from intent.
-// Never fill the original binding with an observed value.
-type witnesses struct {
-	known         map[string]string
-	reasons       map[string]bool
-	conflict, gap bool
-}
-
-func (w *witnesses) observe(b recovery.Binding) map[string]string {
-	fields := map[string]string{
-		"request": b.RequestDigest, "target": b.Target, "writer": b.Writer,
-		"uid": b.UID, "attempt": b.Attempt,
-	}
-	for field, value := range fields {
-		if strings.TrimSpace(value) == "" {
-			w.reasons["missing."+field] = true
-			w.gap = true
-		} else if prior, ok := w.known[field]; ok && prior != value {
-			w.reasons["changed."+field] = true
-			w.conflict = true
-		} else {
-			w.known[field] = value
-		}
-	}
-	return fields
-}
-
-// Classify each proof against the untouched intent and acknowledgement.
-// Additional observations and product findings can only restrict a match.
+// The labels below are local to the offline assessment. They never serve
+// as provenance for a product report. Product callers supply their own refs.
 func classify(in Input, reasons map[string]bool) (recovery.EvidenceState, bool) {
-	w := witnesses{known: make(map[string]string), reasons: reasons, conflict: in.Conflict, gap: in.AttributionGap}
+	var facts []recovery.Evidence
+	add := func(kind recovery.EvidenceKind, ref string, binding recovery.Binding) {
+		fact, err := recovery.NewEvidence(kind, ref, binding)
+		if err != nil {
+			// Keep the invalid entry so even a future mapping error prevents a match.
+			fact = recovery.Evidence{}
+		}
+		facts = append(facts, fact)
+	}
+	if in.Accepted != nil {
+		add(recovery.Acknowledgement, "reply", *in.Accepted)
+	}
+	for i, row := range in.Observations {
+		kind := recovery.PartialObservation
+		if row.Verified {
+			kind = recovery.VerifiedObservation
+		}
+		add(kind, strconv.Itoa(i), row.Binding)
+	}
+	if in.Absent {
+		add(recovery.ConfirmedAbsence, "absence", recovery.Binding{})
+	}
+	if in.Interrupted {
+		add(recovery.InterruptedRead, "interruption", recovery.Binding{})
+	}
+	if in.PreviouslyVerified {
+		add(recovery.PriorEffect, "prior", recovery.Binding{})
+	}
+	if in.NoDispatch {
+		add(recovery.NoDispatch, "unsent", recovery.Binding{})
+	}
+
+	result := recovery.CompareEvidence(in.Original, facts...)
+	for _, reason := range result.Reasons {
+		reasons[string(reason)] = true
+	}
 	if in.Conflict {
 		reasons["native.conflict"] = true
 	}
 	if in.AttributionGap {
 		reasons["missing.attribution"] = true
 	}
-	original := w.observe(in.Original)
-	var accepted map[string]string
-	if in.Accepted != nil {
-		accepted = w.observe(*in.Accepted)
-		if identity.Match(accepted, accepted) == identity.Missing {
-			reasons["missing.ack"] = true
-		}
-	}
-	interrupted := in.Interrupted || (len(in.Observations) == 0 && !in.Absent)
-	obs := recovery.Observations{Accepted: in.Accepted, Interrupted: interrupted}
-	state := recovery.Classify(in.Original, obs)
-	if state == recovery.Conflicting {
-		reasons["changed.ack"] = true
-		w.conflict = true
-	}
-	if interrupted {
-		reasons["interrupted"] = true
-	}
-	if len(in.Observations) == 0 && in.Accepted != nil {
-		reasons["ack-only"] = true
-	}
-	established := in.PreviouslyVerified
-	incomplete := false
-	for i := range in.Observations {
-		row := &in.Observations[i]
-		fields := w.observe(row.Binding)
-		if !row.Verified {
-			reasons["partial.observation"] = true
-			w.gap = true
-		} else if identity.Match(original, fields) == identity.Same {
-			established = true
-		}
-		obs.Proof = &row.Binding
-		state = recovery.Classify(in.Original, obs)
-		w.conflict = w.conflict || state == recovery.Conflicting
-		incomplete = incomplete || state == recovery.Inconclusive
-		if accepted != nil && identity.Match(accepted, fields) == identity.Mismatch {
-			reasons["changed.binding"] = true
-		}
-	}
-	if in.Absent {
-		reasons["absent"] = true
-		if established {
-			w.conflict = true
-			reasons["changed.existence"] = true
-		}
-	}
-	if in.NoDispatch && (established || identity.Match(original, accepted) == identity.Same) {
-		w.conflict = true
-		reasons["changed.dispatch"] = true
-	}
-	if p := in.Progress; p != nil && strings.TrimSpace(p.RequestDigest) != "" && w.known["request"] != "" && p.RequestDigest != w.known["request"] {
-		w.conflict = true
+	if differentRequest(in) {
 		reasons["changed.request"] = true
 	}
+	gap := in.AttributionGap || result.Next == recovery.ReadAttribution
 	switch {
-	case w.conflict:
-		return recovery.Conflicting, w.gap
-	case w.gap || incomplete:
-		return recovery.Inconclusive, w.gap
+	case in.Conflict || reasons["changed.request"] || result.State == recovery.Conflicting:
+		return recovery.Conflicting, gap
+	case gap:
+		return recovery.Inconclusive, true
 	default:
-		return state, false
+		return result.State, false
 	}
+}
+
+// Protected progress is product evidence. A foreign request can be known
+// even when the intent's own request digest has been lost.
+func differentRequest(in Input) bool {
+	if in.Progress == nil || strings.TrimSpace(in.Progress.RequestDigest) == "" {
+		return false
+	}
+	differs := func(b recovery.Binding) bool {
+		return strings.TrimSpace(b.RequestDigest) != "" && b.RequestDigest != in.Progress.RequestDigest
+	}
+	if differs(in.Original) || in.Accepted != nil && differs(*in.Accepted) {
+		return true
+	}
+	for _, row := range in.Observations {
+		if differs(row.Binding) {
+			return true
+		}
+	}
+	return false
 }
