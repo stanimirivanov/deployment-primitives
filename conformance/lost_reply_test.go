@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stanimirivanov/deployment-primitives/identity"
+	"github.com/stanimirivanov/deployment-primitives/internal/assessment"
 	"github.com/stanimirivanov/deployment-primitives/recovery"
 )
 
@@ -72,60 +73,33 @@ func (d differences) reasons() string {
 	return strings.Join(slices.Compact(all), ",")
 }
 
-// Project the supplied records onto the existing classifier. Additional
-// native contradictions and gaps belong to the examples, not the SDK.
-func (d *differences) evidence(want recovery.Binding, h history, proofs []recovery.Binding) recovery.EvidenceState {
+func (d *differences) input(original recovery.Binding, h history, proofs []recovery.Binding) assessment.Input {
 	if h.reconstructed && !h.provenanceVerified {
 		d.gaps = append(d.gaps, "missing.provenance")
 	}
-	if h.negative && (h.previouslyVerified || len(proofs) > 0) {
-		d.conflicts = append(d.conflicts, "changed.existence")
+	return assessment.Input{
+		Original: original, Accepted: h.ack, Proofs: proofs,
+		Absent: h.negative, Interrupted: h.interrupted, PreviouslyVerified: h.previouslyVerified,
+		NoDispatch: h.unsent, WritersExcluded: h.writersExcluded,
+		Conflict: len(d.conflicts) > 0, AttributionGap: len(d.gaps) > 0,
 	}
-	if h.unsent && (h.ack != nil || len(proofs) > 0 || h.previouslyVerified) {
-		d.conflicts = append(d.conflicts, "changed.dispatch")
-	}
-	interrupted := h.interrupted || len(proofs) == 0 && !h.negative
-	if interrupted {
-		d.holds = append(d.holds, "interrupted")
-	}
-	if h.negative && !h.interrupted {
-		d.holds = append(d.holds, "absent")
-	}
-	if len(proofs) == 0 && h.ack != nil {
-		d.holds = append(d.holds, "ack-only")
-	}
-	if h.ack != nil && recovery.Classify(*h.ack, recovery.Observations{Proof: h.ack}) != recovery.Matching {
-		d.gaps = append(d.gaps, "missing.ack")
-	}
-	observation := recovery.Observations{Accepted: h.ack, Interrupted: interrupted}
-	// Include even an isolated acknowledgement in the comparison.
-	state := recovery.Classify(want, observation)
-	if state == recovery.Conflicting {
-		d.conflicts = append(d.conflicts, "changed.ack")
-	}
-	incomplete := false
-	for i := range proofs {
-		observation.Proof = &proofs[i]
-		state = recovery.Classify(want, observation)
-		incomplete = incomplete || state == recovery.Inconclusive
-		// Check the reply against each proof even if another field has
-		// already conflicted. This comparison can only add a refusal.
-		if h.ack != nil && recovery.Classify(*h.ack, recovery.Observations{Proof: &proofs[i]}) == recovery.Conflicting {
-			d.conflicts = append(d.conflicts, "changed.binding")
-		}
-	}
-	if len(d.conflicts) > 0 {
-		return recovery.Conflicting
-	}
-	if len(d.gaps) > 0 || interrupted || incomplete {
-		return recovery.Inconclusive
-	}
-	return state
 }
 
-func (r report) answer(recommendation, next, proposal string) report {
-	r.recommendation, r.next, r.proposal = recommendation, next, proposal
-	return r
+// Retain native field and authority explanations. Add common observations
+// that have no separate native check, without renaming the frozen reasons.
+func (d differences) transcript(a assessment.Result, h history, ref, prohibited string) report {
+	for _, reason := range a.Reasons {
+		switch reason {
+		case "changed.existence", "changed.dispatch", "interrupted", "absent", "ack-only", "missing.ack", "changed.ack", "changed.binding", "missing.version", "stale.version", "missing.progress":
+			d.holds = append(d.holds, reason)
+		}
+	}
+	if h.reconstructed {
+		ref += "/reconstructed"
+	}
+	return report{request: a.Original.RequestDigest, attempt: a.Original.Attempt, effect: a.Original.UID,
+		state: a.State, reasons: d.reasons(), authority: "held", recommendation: a.Recommendation,
+		references: ref, prohibited: prohibited}
 }
 
 // Compare the full result on every repeat, including secondary reasons.

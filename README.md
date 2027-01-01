@@ -467,6 +467,31 @@ No result authorizes dispatch. Keep missing, conflicting and inconclusive
 evidence held for local reconciliation. Each owner retains its own checks
 and decides whether to return the original result. No storage format changes.
 
+### Internal assessment after a lost reply
+
+The [internal assessment](internal/assessment/assess.go) serves the two
+[offline callers](#compare-lost-replies-offline) under
+[ADR 0003](docs/adr/0003-lost-replies.md). Run
+`go test -count=1 ./internal/assessment ./conformance ./recovery`.
+Each caller validates native records, supplies a bounded set of checked
+facts and translates the returned read scope and reasons into its own
+operational language. The assessment uses the existing classifier for each
+proof. It compares all known identities even if the original lacks a field.
+Observed values never fill that gap. Duplicate or reordered proofs leave
+the decision and sorted reason identifiers unchanged.
+
+A caller must select either original-result reporting or conditional
+completion and positively establish current authority. Completion requires
+an active request pending the original effect and a protected progress
+version equal to the separately reviewed version. Missing progress or
+version drift preserves the verified effect and requires a fresh read.
+Terminal progress holds. Every next step describes a read. No operation
+is performed, approved or retried.
+
+The internal package adds no public API or consumer dependency. Installed
+adoption, independent interface review, pins and live qualification remain
+separate. To withdraw this candidate keep all receiver revisions unchanged.
+
 ## Verify a recorded distribution
 
 Run `go test -count=1 ./transfer ./archive ./oci ./provenance` offline.
