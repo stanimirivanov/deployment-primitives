@@ -89,7 +89,7 @@ func (i rootIdentity) binding() recovery.Binding {
 	return recovery.Binding{RequestDigest: i.request, Target: i.cluster, Writer: i.creator, UID: i.uid, Attempt: i.attempt}
 }
 
-func readRoot(want rootIdentity, h history, observations ...rootObservation) report {
+func assessRoot(want rootIdentity, h history, observations ...rootObservation) (assessment.Result, differences) {
 	var d differences
 	// A negative read still needs a complete, independently retained binding.
 	d.rootDifferences(want, rootObservation{rootIdentity: want, ownerUID: want.creator})
@@ -110,8 +110,12 @@ func readRoot(want rootIdentity, h history, observations ...rootObservation) rep
 	}
 	in := d.input(want.binding(), h, proofs)
 	in.Mode = assessment.ResultOnly
-	in.Current = len(d.holds) == 0
-	a := assessment.Assess(in)
+	in.Current = len(observations) > 0 && !h.negative && !h.interrupted && len(d.holds) == 0
+	return assessment.Assess(in), d
+}
+
+func readRoot(want rootIdentity, h history, observations ...rootObservation) report {
+	a, d := assessRoot(want, h, observations...)
 	r := d.transcript(a, h, "PRoot-v1", "create,adopt,replace,sync,grant,reserve,child,namespace,progress")
 	switch a.Next.Scope {
 	case "identity":
@@ -133,6 +137,35 @@ func readRoot(want rootIdentity, h history, observations ...rootObservation) rep
 		}
 	}
 	return r
+}
+
+func TestLostReplyRootAuthority(t *testing.T) {
+	want, original := rootControl()
+	expired, gap, unknown := original, original, original
+	expired.currentApproval, gap.continuousGuard, unknown.inventoryRead = false, false, false
+	for _, tc := range []struct {
+		name string
+		h    history
+		rows []rootObservation
+	}{
+		{"empty", history{}, nil},
+		{"negative", history{negative: true}, nil},
+		{"interrupted", history{interrupted: true}, nil},
+		{"partial read", history{interrupted: true}, []rootObservation{original}},
+		{"expired", history{}, []rootObservation{expired}},
+		{"guard gap", history{}, []rootObservation{gap, original}},
+		{"unknown inventory", history{}, []rootObservation{unknown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := assessRoot(want, tc.h, tc.rows...)
+			if got.Current || got.Recommendation == "recover-original-result" {
+				t.Fatalf("authority without completed checks: %+v", got)
+			}
+		})
+	}
+	if got, _ := assessRoot(want, history{}, original); !got.Current || got.Recommendation != "recover-original-result" {
+		t.Fatalf("restored checks: %+v", got)
+	}
 }
 
 func TestLostReplyRootEvidence(t *testing.T) {
