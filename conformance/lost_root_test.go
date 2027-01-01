@@ -103,10 +103,11 @@ func assessRoot(want rootIdentity, h history, observations ...rootObservation) (
 	if h.ack != nil && strings.TrimSpace(want.creator) == "" {
 		d.witness("owner", h.ack.Writer)
 	}
-	var proofs []recovery.Binding
+	var rows []assessment.Observation
 	for _, o := range observations {
+		before := d.identityFailures()
 		d.rootDifferences(want, o)
-		proofs = append(proofs, o.binding())
+		rows = append(rows, assessment.Observation{Binding: o.binding(), Verified: d.identityFailures() == before})
 		d.require(o.currentApproval, "stale.approval")
 		d.require(o.continuousGuard, "guard.gap")
 		d.require(o.cleanMetadata, "metadata")
@@ -115,7 +116,7 @@ func assessRoot(want rootIdentity, h history, observations ...rootObservation) (
 		d.require(o.namespaces == 0, "namespaces")
 		d.require(!o.syncRequested, "sync")
 	}
-	in := d.input(want.binding(), h, proofs)
+	in := d.input(want.binding(), h, rows)
 	in.Mode = assessment.ResultOnly
 	in.Current = len(observations) > 0 && !h.negative && !h.interrupted && len(d.holds) == 0
 	return assessment.Assess(in), d
@@ -191,6 +192,15 @@ func TestLostReplyRootEvidence(t *testing.T) {
 		repeat: "repeat observer read", absence: "read root history", attribution: "read attribution", conflict: "compare identity",
 	}
 	checks.run(t)
+	t.Run("A08 absence and incomplete root", func(t *testing.T) {
+		partial := original
+		partial.ownerUID = ""
+		h := history{negative: true}
+		checkDecision(t, checks.read(h, partial), recovery.Inconclusive, "recover-evidence", "read attribution", "absent,missing.owner")
+		partial.ownerUID = "creator-b"
+		checkDecision(t, checks.read(h, partial), recovery.Conflicting, "reconcile-conflict", "compare identity", "absent,changed.owner")
+		checkDecision(t, checks.read(h, original), recovery.Conflicting, "reconcile-conflict", "compare identity", "absent,changed.existence")
+	})
 	t.Run("A06 unsent before admission", func(t *testing.T) {
 		intent := rootIntent()
 		for _, excluded := range []bool{false, true} {

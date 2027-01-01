@@ -17,6 +17,12 @@ type differences struct {
 	witnesses              map[string]string
 }
 
+// Count native identity failures for one row at a time. An unrelated gap
+// in another row must not erase a separately verified observation.
+func (d differences) identityFailures() int {
+	return len(d.gaps) + len(d.conflicts)
+}
+
 func (d *differences) compare(field, want, got string) {
 	if strings.TrimSpace(want) == "" || strings.TrimSpace(got) == "" {
 		d.gaps = append(d.gaps, "missing."+field)
@@ -73,12 +79,12 @@ func (d differences) reasons() string {
 	return strings.Join(slices.Compact(all), ",")
 }
 
-func (d *differences) input(original recovery.Binding, h history, proofs []recovery.Binding) assessment.Input {
+func (d *differences) input(original recovery.Binding, h history, observations []assessment.Observation) assessment.Input {
 	if h.reconstructed && !h.provenanceVerified {
 		d.gaps = append(d.gaps, "missing.provenance")
 	}
 	return assessment.Input{
-		Original: original, Accepted: h.ack, Proofs: proofs,
+		Original: original, Accepted: h.ack, Observations: observations,
 		Absent: h.negative, Interrupted: h.interrupted, PreviouslyVerified: h.previouslyVerified,
 		NoDispatch: h.unsent, WritersExcluded: h.writersExcluded,
 		Conflict: len(d.conflicts) > 0, AttributionGap: len(d.gaps) > 0,
