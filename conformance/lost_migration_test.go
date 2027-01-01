@@ -179,10 +179,11 @@ func readMigration(want releaseIdentity, reviewed ledger, h history, version str
 			d.witness("transaction.request", h.ack.RequestDigest)
 		}
 	}
-	var proofs []recovery.Binding
+	var observations []assessment.Observation
 	for _, l := range rows {
+		before := d.identityFailures()
 		d.ledgerDifferences(reviewed, l)
-		proofs = append(proofs, l.binding())
+		observations = append(observations, assessment.Observation{Binding: l.binding(), Verified: d.identityFailures() == before})
 	}
 	var pd differences
 	if p == nil {
@@ -213,7 +214,7 @@ func readMigration(want releaseIdentity, reviewed ledger, h history, version str
 	original := reviewed.binding()
 	// Keep the protected release request even when the ledger contradicts it.
 	original.RequestDigest = want.request
-	in := d.input(original, h, proofs)
+	in := d.input(original, h, observations)
 	in.Mode = assessment.Completion
 	in.ReviewedVersion = version
 	in.Current = p != nil && len(pd.holds) == 0
@@ -273,6 +274,33 @@ func TestLostReplyMigrationEvidence(t *testing.T) {
 		repeat: "repeat ledger read", absence: "read commit history", attribution: "read transaction attribution", conflict: "compare ledger",
 	}
 	checks.run(t)
+	t.Run("A08 partial ledger is not proof", func(t *testing.T) {
+		schema := ledger{schema: "schema-2"}
+		const gaps = "missing.atomic,missing.attempt,missing.attribution,missing.checksum,missing.commit,missing.inventory,missing.ledger.database,missing.ledger.principal,missing.migration,missing.send,missing.transaction.request"
+		for _, tc := range []struct {
+			h       history
+			reasons string
+		}{
+			{history{negative: true}, "absent," + gaps},
+			{history{interrupted: true}, "interrupted," + gaps},
+			{history{negative: true, interrupted: true}, "absent,interrupted," + gaps},
+			{history{unsent: true, writersExcluded: true}, gaps},
+		} {
+			checkDecision(t, checks.read(tc.h, schema), recovery.Inconclusive, "recover-evidence", "read transaction attribution", tc.reasons)
+		}
+		partial := original
+		partial.atomic = false
+		h := history{negative: true}
+		checkDecision(t, checks.read(h, partial), recovery.Inconclusive, "recover-evidence", "read transaction attribution", "absent,missing.atomic")
+		for _, rows := range [][]ledger{{original, partial}, {partial, original, partial}} {
+			checkDecision(t, checks.read(h, rows...), recovery.Conflicting, "reconcile-conflict", "compare ledger", "absent,changed.existence,missing.atomic")
+		}
+		h.previouslyVerified = true
+		checkDecision(t, checks.read(h, partial), recovery.Conflicting, "reconcile-conflict", "compare ledger", "absent,changed.existence,missing.atomic")
+		if got := checks.read(history{}, original); got != checks.success {
+			t.Fatal(got)
+		}
+	})
 	t.Run("A06 unsent migration", func(t *testing.T) {
 		// The reviewed migration ID is known before dispatch.
 		h := history{negative: true, unsent: true}

@@ -27,6 +27,13 @@ type Progress struct {
 	Pending, Terminal, Incomplete bool
 }
 
+// Observation supplies known identifiers even when the caller cannot
+// independently verify the effect. The zero value is partial evidence.
+type Observation struct {
+	recovery.Binding
+	Verified bool
+}
+
 // Input contains independent, validated facts. Current is the caller's
 // positive finding about current approval and exclusion of other writers.
 // Absent requires a completed authoritative negative observation. With no
@@ -36,7 +43,7 @@ type Progress struct {
 type Input struct {
 	Original                                recovery.Binding
 	Accepted                                *recovery.Binding
-	Proofs                                  []recovery.Binding
+	Observations                            []Observation
 	Absent, Interrupted, PreviouslyVerified bool
 	NoDispatch, WritersExcluded             bool
 	// Native facts can only narrow the result of the common comparison.
@@ -174,7 +181,7 @@ func classify(in Input, reasons map[string]bool) (recovery.EvidenceState, bool) 
 	if in.AttributionGap {
 		reasons["missing.attribution"] = true
 	}
-	w.observe(in.Original)
+	original := w.observe(in.Original)
 	var accepted map[string]string
 	if in.Accepted != nil {
 		accepted = w.observe(*in.Accepted)
@@ -182,7 +189,7 @@ func classify(in Input, reasons map[string]bool) (recovery.EvidenceState, bool) 
 			reasons["missing.ack"] = true
 		}
 	}
-	interrupted := in.Interrupted || (len(in.Proofs) == 0 && !in.Absent)
+	interrupted := in.Interrupted || (len(in.Observations) == 0 && !in.Absent)
 	obs := recovery.Observations{Accepted: in.Accepted, Interrupted: interrupted}
 	state := recovery.Classify(in.Original, obs)
 	if state == recovery.Conflicting {
@@ -192,30 +199,38 @@ func classify(in Input, reasons map[string]bool) (recovery.EvidenceState, bool) 
 	if interrupted {
 		reasons["interrupted"] = true
 	}
-	if len(in.Proofs) == 0 && in.Accepted != nil {
+	if len(in.Observations) == 0 && in.Accepted != nil {
 		reasons["ack-only"] = true
 	}
-	if in.Absent {
-		reasons["absent"] = true
-		if in.PreviouslyVerified || len(in.Proofs) != 0 {
-			w.conflict = true
-			reasons["changed.existence"] = true
-		}
-	}
-	if in.NoDispatch && (in.PreviouslyVerified || len(in.Proofs) != 0 || in.Accepted != nil) {
-		w.conflict = true
-		reasons["changed.dispatch"] = true
-	}
+	established := in.PreviouslyVerified
 	incomplete := false
-	for i := range in.Proofs {
-		fields := w.observe(in.Proofs[i])
-		obs.Proof = &in.Proofs[i]
+	for i := range in.Observations {
+		row := &in.Observations[i]
+		fields := w.observe(row.Binding)
+		if !row.Verified {
+			reasons["partial.observation"] = true
+			w.gap = true
+		} else if identity.Match(original, fields) == identity.Same {
+			established = true
+		}
+		obs.Proof = &row.Binding
 		state = recovery.Classify(in.Original, obs)
 		w.conflict = w.conflict || state == recovery.Conflicting
 		incomplete = incomplete || state == recovery.Inconclusive
 		if accepted != nil && identity.Match(accepted, fields) == identity.Mismatch {
 			reasons["changed.binding"] = true
 		}
+	}
+	if in.Absent {
+		reasons["absent"] = true
+		if established {
+			w.conflict = true
+			reasons["changed.existence"] = true
+		}
+	}
+	if in.NoDispatch && (established || identity.Match(original, accepted) == identity.Same) {
+		w.conflict = true
+		reasons["changed.dispatch"] = true
 	}
 	if p := in.Progress; p != nil && strings.TrimSpace(p.RequestDigest) != "" && w.known["request"] != "" && p.RequestDigest != w.known["request"] {
 		w.conflict = true
