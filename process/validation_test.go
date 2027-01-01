@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,23 @@ func refused(t *testing.T, ctx context.Context, s fixture) (process.Evidence, er
 	return e, err
 }
 
+func TestInheritedCleanup(t *testing.T) {
+	s := command(t, "mark")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(errors.Join(process.ErrCleanup, errors.New(marker)))
+
+	e, err := refused(t, ctx, s)
+	private(t, err)
+	if !errors.Is(err, process.ErrCleanup) || !errors.Is(err, context.Canceled) || err.Error() != context.Canceled.Error() || e.Overrun != 0 {
+		t.Fatalf("parent cancellation attributed to this invocation: %+v %v", e, err)
+	}
+	result, err := process.Run(t.Context(), s.spec())
+	must(t, err)
+	if !result.Evidence.Authorized || !result.Evidence.CleanupConfirmed || result.Evidence.Completed != process.Yes {
+		t.Fatalf("fresh run: %+v", result.Evidence)
+	}
+}
+
 func TestValidationExpiredDeadline(t *testing.T) {
 	s := command(t, "mark")
 	ctx, cancel := context.WithTimeout(t.Context(), -time.Second)
@@ -36,6 +54,9 @@ func TestValidationExpiredDeadline(t *testing.T) {
 		}
 		e, err := refused(t, ctx, s)
 		private(t, err)
+		if strings.Count(err.Error(), context.DeadlineExceeded.Error()) != 1 {
+			t.Errorf("deadline reason: %v", err)
+		}
 		if errors.Is(err, process.ErrInvalid) != invalid || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, process.ErrTimeout) || e.Overrun < time.Second {
 			t.Errorf("duplicate=%t: %+v %v", invalid, e, err)
 		}

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/stanimirivanov/deployment-primitives/internal/interrupt"
 )
 
 // Spec describes one noninteractive invocation. The caller must protect the
@@ -61,6 +63,7 @@ const (
 // Evidence reports what Run observed, even on failure. Completed refers to
 // a terminal leader status. Executed is Yes only with launch acknowledgment
 // and a clean leader exit. Neither proves an application effect.
+// CleanupConfirmed excludes any failure inherited from the parent context.
 type Evidence struct {
 	Authorized                   bool
 	Created, Executed, Completed Observation
@@ -133,7 +136,8 @@ func (b budget) check() error {
 // Run executes the pin in a new session. Tools and their descendants must
 // stay in the original group. See README for the required Linux facilities.
 // Multiple failures can coexist. Inspect them with errors.Is and errors.As.
-// ErrCleanup means stop and reconcile before any dependent operation.
+// CleanupConfirmed describes this invocation alone. An inherited ErrCleanup
+// still requires reconciliation of the parent operation before dependent work.
 func Run(ctx context.Context, spec Spec) (result Result, err error) {
 	start := time.Now()
 	validTiming := spec.Cleanup > 0 && spec.Cleanup < spec.Timeout
@@ -153,9 +157,7 @@ func Run(ctx context.Context, spec Spec) (result Result, err error) {
 			if validTiming && !now.Before(b.cutoff) && !errors.Is(err, timeout) {
 				err = errors.Join(err, timeout)
 			}
-			if cause := interrupted(ctx); cause != nil {
-				err = errors.Join(err, cause)
-			}
+			err = interrupt.Join(ctx, err)
 		}
 		if err != nil {
 			result.stdout = nil
@@ -229,27 +231,6 @@ func (s request) valid() bool {
 		}
 	}
 	return true
-}
-
-// Preserve errors.Is for caller-defined causes without embedding their text
-// or exposing them through Unwrap.
-type interruption struct {
-	reason  error
-	matches func(error) bool
-}
-
-func (e *interruption) Error() string              { return e.reason.Error() }
-func (e *interruption) Format(w fmt.State, _ rune) { fmt.Fprint(w, e.Error()) }
-func (e *interruption) Is(target error) bool {
-	return errors.Is(e.reason, target) || e.matches(target)
-}
-
-func interrupted(ctx context.Context) error {
-	if reason := ctx.Err(); reason != nil {
-		cause := context.Cause(ctx)
-		return &interruption{reason, func(target error) bool { return errors.Is(cause, target) }}
-	}
-	return nil
 }
 
 func (s request) start(b *budget, p *pipes, e *Evidence) (int, group, error) {

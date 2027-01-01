@@ -168,7 +168,7 @@ func checkUnconfirmed(t *testing.T, late bool) {
 	if expected != pid || status.Signal() != syscall.SIGKILL {
 		t.Fatal("stalled descendant was not killed")
 	}
-	if late && (!(<-observed) || !errors.Is(err, cause) || !errors.Is(err, context.Canceled)) {
+	if late && (!(<-observed) || !errors.Is(err, cause) || !errors.Is(err, context.Canceled) || strings.Count(err.Error(), context.Canceled.Error()) != 1) {
 		t.Fatal("lost cancellation after observed overflow")
 	}
 	private(t, err)
@@ -346,18 +346,33 @@ func TestLaunchContentionWithEarlierContext(t *testing.T) {
 			s.Stdin = make([]byte, 4<<20)
 			s.MaxStdin = int64(len(s.Stdin))
 			s.Cleanup = 75 * time.Millisecond
-			const total = 150 * time.Millisecond
-			ctx, cancel := context.WithTimeout(t.Context(), total)
+			// Leave room for the race-instrumented 4 MiB copy before the
+			// cleanup cutoff. The parent still expires before the command.
+			ctx, cancel := context.WithTimeout(t.Context(), 750*time.Millisecond)
 			defer cancel()
 			want := context.DeadlineExceeded
 			if mode == "canceled" {
 				want = context.Canceled
-				time.AfterFunc(25*time.Millisecond, cancel)
 			}
-			released := make(chan struct{})
-			syscall.ForkLock.Lock()
-			time.AfterFunc(300*time.Millisecond, func() { syscall.ForkLock.Unlock(); close(released) })
 			deadline, _ := ctx.Deadline()
+			released := make(chan struct{})
+			syscall.ForkLock.RLock()
+			go func() {
+				defer close(released)
+				defer syscall.ForkLock.RUnlock()
+				if mode == "canceled" {
+					// Run copies stdin before authorizing the launch. In this
+					// serial test ForkExec is the only writer. A pending writer
+					// blocks new readers while our read lock keeps it queued.
+					for ctx.Err() == nil && syscall.ForkLock.TryRLock() {
+						syscall.ForkLock.RUnlock()
+						time.Sleep(time.Millisecond)
+					}
+					cancel()
+				}
+				// Keep the original 150 ms hold beyond the parent deadline.
+				time.Sleep(time.Until(deadline.Add(150 * time.Millisecond)))
+			}()
 			start := time.Now()
 			result, err := process.Run(ctx, s.spec())
 			returned := time.Now()

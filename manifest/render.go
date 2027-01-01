@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stanimirivanov/deployment-primitives/inputset"
+	"github.com/stanimirivanov/deployment-primitives/internal/interrupt"
 	"github.com/stanimirivanov/deployment-primitives/process"
 	"github.com/stanimirivanov/deployment-primitives/strictjson"
 )
@@ -63,11 +64,22 @@ var (
 // Kustomize resource stream. No caller-supplied flags or composition files.
 // A successful inventory still requires independent product policy checks.
 func RenderChecked(ctx context.Context, tools Toolset, inputs []byte, p Profile) (docs Documents, err error) {
-	if ctx == nil || !version.MatchString(p.Kubernetes) || (p.Engine != "helm" && p.Engine != "kustomize") || p.Cleanup <= 0 || p.Timeout <= p.Cleanup || len(inputs) == 0 || int64(len(inputs)) > p.MaxBytes || len(p.Expected) == 0 {
+	if ctx == nil {
 		return nil, ErrProfile
+	}
+	if !version.MatchString(p.Kubernetes) || (p.Engine != "helm" && p.Engine != "kustomize") || p.Cleanup <= 0 || p.Timeout <= p.Cleanup || len(inputs) == 0 || int64(len(inputs)) > p.MaxBytes || len(p.Expected) == 0 {
+		return nil, interrupt.Join(ctx, ErrProfile)
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
 	defer cancel()
+	// Observe cancellation after releasing staged resources, before our own
+	// cancel. Input verification may stop before a process is ever started.
+	defer func() {
+		err = interrupt.Join(ctx, err)
+		if err != nil {
+			docs = nil
+		}
+	}()
 	expected := map[Identity]bool{}
 	paths := map[Type]string{}
 	entries := []inputset.Entry{tools.Renderer, tools.Kubeconform}
@@ -92,7 +104,6 @@ func RenderChecked(ctx context.Context, tools Toolset, inputs []byte, p Profile)
 	}
 	defer func() {
 		if e := set.Close(); e != nil {
-			docs = nil
 			err = errors.Join(err, e)
 		}
 	}()
@@ -103,12 +114,6 @@ func RenderChecked(ctx context.Context, tools Toolset, inputs []byte, p Profile)
 	defer func() {
 		if os.RemoveAll(dir) != nil {
 			err = errors.Join(err, ErrStage)
-		}
-		if ctx.Err() != nil {
-			err = errors.Join(err, ctx.Err())
-		}
-		if err != nil {
-			docs = nil
 		}
 	}()
 	for typ, path := range paths {
