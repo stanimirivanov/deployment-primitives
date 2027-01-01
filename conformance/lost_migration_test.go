@@ -166,6 +166,9 @@ func readMigration(want releaseIdentity, reviewed ledger, h history, version str
 	d.compare("ledger.principal", want.principal, reviewed.principal)
 	d.ledgerDifferences(reviewed, reviewed)
 	if h.ack != nil {
+		// The reviewed transaction and the protected release are separate
+		// witnesses. A missing release ID cannot erase a contradictory reply.
+		d.witness("ack", reviewed.request, h.ack.RequestDigest)
 		if strings.TrimSpace(reviewed.database) == "" {
 			d.witness("ledger.database", h.ack.Target)
 		}
@@ -323,6 +326,30 @@ func TestLostReplyMigrationEvidence(t *testing.T) {
 		w, ack := reviewed, checks.ack
 		w.database, ack.Target = "", "db-b"
 		checkDecision(t, readMigration(want, w, history{ack: &ack}, "rv-7", &pending), recovery.Conflicting, "reconcile-conflict", "compare ledger", "ack-only,changed.ledger.database,interrupted,missing.ledger.database")
+	})
+	t.Run("A08 reply contradicts reviewed request without release request", func(t *testing.T) {
+		request, ack := want, original.binding()
+		request.request = ""
+		ack.RequestDigest = "request-b"
+		for _, p := range []*progress{nil, &pending} {
+			got := readMigration(request, reviewed, history{ack: &ack}, "rv-7", p)
+			reasons := "ack-only,changed.ack,interrupted,missing.request,missing.transaction.request"
+			if p == nil {
+				reasons = "ack-only,changed.ack,interrupted,missing.progress,missing.request,missing.transaction.request"
+			}
+			checkDecision(t, got, recovery.Conflicting, "reconcile-conflict", "compare ledger", reasons)
+			if got.request != "" {
+				t.Fatal("inferred missing protected request")
+			}
+		}
+		ack.RequestDigest = "request-a"
+		checkDecision(t, readMigration(request, reviewed, history{ack: &ack}, "rv-7", &pending), recovery.Inconclusive, "recover-evidence", "read transaction attribution", "ack-only,interrupted,missing.request,missing.transaction.request")
+		different := reviewed
+		different.request = "request-b"
+		checkDecision(t, readMigration(want, different, history{ack: &ack}, "rv-7", &pending), recovery.Conflicting, "reconcile-conflict", "compare ledger", "ack-only,changed.ack,changed.transaction.request,interrupted")
+		if got := readMigration(want, reviewed, history{ack: &ack}, "rv-7", &pending, original); got != checks.success {
+			t.Fatal(got)
+		}
 	})
 	t.Run("A11 expired approval", func(t *testing.T) {
 		p := pending
