@@ -513,8 +513,10 @@ candidate without changing any receiver pin.
 
 Run `go test -count=1 -run LostReply ./conformance`. These two test-only
 callers freeze synthetic projections for [#29](https://github.com/stanimirivanov/deployment-primitives/issues/29).
-Each starts after one send with no usable reply. Each row changes one fact
-from a fixed control. Missing observation means unknown outcome. Neither
+The controls start after one send with no usable reply. Vary one fact
+at a time, then combine contradictions with gaps. An interrupted read leaves
+the outcome unknown. A completed negative read requires a complete original
+binding and investigation of prior effects. Neither
 caller has a transport, grant or progress writer. The labels stand for
 independently verified values, never input to an authorization decision.
 
@@ -565,5 +567,12 @@ and report recovery-required with missing proof on uncertainty.
 | Missing progress or observation | Reread the missing protected record or ledger | Hold |
 | Unproved takeover | Account for prior Workflow, Jobs, Pods, sessions and prepared transactions and verify database, launch and activation paths closed | Refuse takeover |
 
-Both owners still need to recognize these examples before #30. Installed
-readback, observation trust and live qualification remain with the products.
+The [Perfeng owner](https://github.com/stanimirivanov/deployment-primitives/issues/29#issuecomment-8279528056)
+confirmed [PRoot-v1](docs/recovery/v1/perfeng.md). The [FleetIQ owner](https://github.com/stanimirivanov/deployment-primitives/issues/29#issuecomment-8279538557)
+confirmed [FMigration-v1](docs/recovery/v1/fleetiq.md). See
+[ADR 0003](docs/adr/0003-lost-replies.md) and the [verification matrix](docs/recovery/v1/plan.md#verification-matrix).
+Run `go test -count=1 -v -run LostReply ./conformance` to see the cases.
+Known contradictions take precedence while retaining secondary reasons.
+Keep verified original effects separate from current authority. Read
+protected progress again if its version changes. Installed readback,
+observation trust and live qualification remain with the products.

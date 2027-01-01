@@ -1,6 +1,11 @@
 package conformance_test
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/stanimirivanov/deployment-primitives/recovery"
+)
 
 // The attempt may change. The protected request, migration intent and
 // PostgreSQL effect must remain bound to the original release.
@@ -8,25 +13,34 @@ type releaseIdentity struct {
 	request, candidate, principal, cluster, database, dataPVC, walPVC, revision string
 }
 type progress struct {
+	replacement                               string
+	workflows, jobs, pods, sessions, prepared bool
 	releaseIdentity
-	intent, version, completed, pending                               string
-	active, approvedReplacement, exclusive, fenced                    bool
-	workloadAccounted, databaseClosed, launchClosed, activationClosed bool
+	intent, version, completed, pending            string
+	active, approvedReplacement, exclusive, fenced bool
+	databaseClosed, launchClosed, activationClosed bool
 }
 type ledger struct {
-	database, schema, migration, originalIntent string
-	committed                                   bool
+	principal                                                                     string
+	inventory, atomic                                                             bool
+	database, schema, migration, originalIntent, request, attempt, checksum, send string
+	committed                                                                     bool
 }
 
-func TestLostReplyFleetIQ(t *testing.T) {
+func migrationControl() (releaseIdentity, progress, ledger, ledger) {
 	request := releaseIdentity{"request-a", "candidate-a", "principal-a", "cluster-a", "db-a", "data-a", "wal-a", "rev-a"}
 	pending := progress{
 		releaseIdentity: releaseIdentity{"request-a", "candidate-a", "principal-a", "cluster-a", "db-a", "data-a", "wal-a", "rev-a"},
 		intent:          "intent-a", version: "rv-7", completed: "maintenance", pending: "migration", active: true, approvedReplacement: true, exclusive: true, fenced: true,
-		workloadAccounted: true, databaseClosed: true, launchClosed: true, activationClosed: true,
+		replacement: "attempt-b", workflows: true, jobs: true, pods: true, sessions: true, prepared: true, databaseClosed: true, launchClosed: true, activationClosed: true,
 	}
-	reviewed := ledger{"db-a", "schema-2", "migration-a", "intent-a", true}
-	committed := ledger{"db-a", "schema-2", "migration-a", "intent-a", true}
+	reviewed := ledger{"principal-a", true, true, "db-a", "schema-2", "migration-a", "intent-a", "request-a", "attempt-a", "checksum-a", "send-a", true}
+	committed := ledger{"principal-a", true, true, "db-a", "schema-2", "migration-a", "intent-a", "request-a", "attempt-a", "checksum-a", "send-a", true}
+	return request, pending, reviewed, committed
+}
+
+func TestLostReplyFleetIQ(t *testing.T) {
+	request, pending, reviewed, committed := migrationControl()
 	for _, tc := range []struct {
 		name   string
 		change func(*progress, *ledger)
@@ -48,12 +62,26 @@ func TestLostReplyFleetIQ(t *testing.T) {
 		{"schema alone", func(p *progress, l *ledger) { l.originalIntent = "" }, "read transaction attribution"},
 		{"other intent", func(p *progress, l *ledger) { l.originalIntent = "intent-b" }, "compare ledger"},
 		{"different database", func(p *progress, l *ledger) { l.database = "db-b" }, "compare ledger"},
+		{"A08 progress database without version", func(p *progress, l *ledger) { p.database = "db-b"; p.version = "" }, "compare protected request"},
+		{"A08 ledger database without attribution", func(p *progress, l *ledger) { l.database = "db-b"; l.originalIntent = "" }, "compare ledger"},
 		{"commit unknown", func(p *progress, l *ledger) { l.committed = false }, "read transaction attribution"},
+		{"A05 missing original attempt", func(p *progress, l *ledger) { l.attempt = "" }, "read transaction attribution"},
 		{"missing version", func(p *progress, l *ledger) { p.version = "" }, "read protected progress"},
+		{"A14 changed version", func(p *progress, l *ledger) { p.version = "rv-8" }, "read protected progress"},
 		{"approvedReplacement", func(p *progress, l *ledger) { p.approvedReplacement = false }, "verify takeover"},
 		{"exclusive", func(p *progress, l *ledger) { p.exclusive = false }, "verify takeover"},
 		{"fenced", func(p *progress, l *ledger) { p.fenced = false }, "verify takeover"},
-		{"workloadAccounted", func(p *progress, l *ledger) { p.workloadAccounted = false }, "verify takeover"},
+		{"workflows", func(p *progress, l *ledger) { p.workflows = false }, "verify takeover"},
+		{"jobs", func(p *progress, l *ledger) { p.jobs = false }, "verify takeover"},
+		{"pods", func(p *progress, l *ledger) { p.pods = false }, "verify takeover"},
+		{"sessions", func(p *progress, l *ledger) { p.sessions = false }, "verify takeover"},
+		{"prepared transactions", func(p *progress, l *ledger) { p.prepared = false }, "verify takeover"},
+		{"replacement reuses attempt", func(p *progress, l *ledger) { p.replacement = "attempt-a" }, "verify takeover"},
+		{"replacement absent", func(p *progress, l *ledger) { p.replacement = "" }, "verify takeover"},
+		{"incomplete inventory", func(p *progress, l *ledger) { l.inventory = false }, "read transaction attribution"},
+		{"nontransactional", func(p *progress, l *ledger) { l.atomic = false }, "read transaction attribution"},
+		{"changed checksum", func(p *progress, l *ledger) { l.checksum = "checksum-b" }, "compare ledger"},
+		{"changed causal request", func(p *progress, l *ledger) { l.request = "request-b" }, "compare ledger"},
 		{"databaseClosed", func(p *progress, l *ledger) { p.databaseClosed = false }, "verify takeover"},
 		{"launchClosed", func(p *progress, l *ledger) { p.launchClosed = false }, "verify takeover"},
 		{"activationClosed", func(p *progress, l *ledger) { p.activationClosed = false }, "verify takeover"},
@@ -62,37 +90,265 @@ func TestLostReplyFleetIQ(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p, l := pending, committed
 			tc.change(&p, &l)
-			if got := readMigration(request, reviewed, &p, &l); got != tc.want {
-				t.Fatalf("got %q, want %q", got, tc.want)
+			before := p
+			got := checkReads(t, func(obs ...ledger) report {
+				return readMigration(request, reviewed, history{}, pending.version, &p, obs...)
+			}, l)
+			if p != before || (got.next != tc.want && got.proposal != tc.want) {
+				t.Fatalf("got %+v, want %q and unchanged progress", got, tc.want)
 			}
 		})
 	}
-	if got := readMigration(request, reviewed, nil, &committed); got != "read protected progress" {
-		t.Fatal(got)
+}
+
+func progressDifferences(want releaseIdentity, intent string, p progress) differences {
+	var d differences
+	d.compare("request", want.request, p.request)
+	d.compare("candidate", want.candidate, p.candidate)
+	d.compare("principal", want.principal, p.principal)
+	d.compare("cluster", want.cluster, p.cluster)
+	d.compare("progress.database", want.database, p.database)
+	d.compare("dataPVC", want.dataPVC, p.dataPVC)
+	d.compare("walPVC", want.walPVC, p.walPVC)
+	d.compare("revision", want.revision, p.revision)
+	d.compare("intent", intent, p.intent)
+	return d
+}
+
+func (d *differences) ledgerDifferences(want ledger, l ledger) {
+	d.compare("ledger.database", want.database, l.database)
+	d.compare("schema", want.schema, l.schema)
+	d.compare("ledger.principal", want.principal, l.principal)
+	d.compare("migration", want.migration, l.migration)
+	d.compare("transaction.request", want.request, l.request)
+	d.compare("attempt", want.attempt, l.attempt)
+	d.compare("checksum", want.checksum, l.checksum)
+	d.compare("send", want.send, l.send)
+	d.compare("attribution", want.originalIntent, l.originalIntent)
+	if !l.inventory {
+		d.gaps = append(d.gaps, "missing.inventory")
 	}
-	if got := readMigration(request, reviewed, &pending, nil); got != "repeat ledger read" {
-		t.Fatal(got)
+	if !l.atomic {
+		d.gaps = append(d.gaps, "missing.atomic")
+	}
+	if !l.committed {
+		d.gaps = append(d.gaps, "missing.commit")
 	}
 }
 
-func readMigration(want releaseIdentity, reviewed ledger, p *progress, l *ledger) string {
-	if p == nil || p.version == "" {
-		return "read protected progress"
+func (l ledger) binding() recovery.Binding {
+	return recovery.Binding{RequestDigest: l.request, Target: l.database, Writer: l.principal, UID: l.migration, Attempt: l.attempt}
+}
+
+func (d *differences) checkTakeover(p progress, original string) {
+	d.require(strings.TrimSpace(p.replacement) != "" && p.replacement != original, "replacement")
+	d.require(p.approvedReplacement, "stale.approval")
+	d.require(p.exclusive, "ownership")
+	d.require(p.fenced, "fence")
+	d.require(p.workflows, "workflows")
+	d.require(p.jobs, "jobs")
+	d.require(p.pods, "pods")
+	d.require(p.sessions, "sessions")
+	d.require(p.prepared, "prepared")
+	d.require(p.databaseClosed, "database.open")
+	d.require(p.launchClosed, "launch.open")
+	d.require(p.activationClosed, "activation.open")
+}
+
+// The version belongs to the reviewed progress snapshot. A new read
+// cannot silently transfer a proposal to a different version.
+func readMigration(want releaseIdentity, reviewed ledger, h history, version string, p *progress, rows ...ledger) report {
+	// Check original intent even if neither progress nor ledger is readable.
+	d := progressDifferences(want, reviewed.originalIntent, progress{releaseIdentity: want, intent: reviewed.originalIntent})
+	d.compare("transaction.request", want.request, reviewed.request)
+	d.compare("ledger.database", want.database, reviewed.database)
+	d.compare("ledger.principal", want.principal, reviewed.principal)
+	d.ledgerDifferences(reviewed, reviewed)
+	if h.ack != nil {
+		if strings.TrimSpace(reviewed.database) == "" {
+			d.witness("ledger.database", h.ack.Target)
+		}
+		if strings.TrimSpace(reviewed.principal) == "" {
+			d.witness("ledger.principal", h.ack.Writer)
+		}
+		if strings.TrimSpace(reviewed.request) == "" {
+			d.witness("transaction.request", h.ack.RequestDigest)
+		}
 	}
-	if p.releaseIdentity != want || !p.active || p.completed != "maintenance" || p.pending != "migration" || p.intent != reviewed.originalIntent {
-		return "compare protected request"
+	var proofs []recovery.Binding
+	for _, l := range rows {
+		d.ledgerDifferences(reviewed, l)
+		proofs = append(proofs, l.binding())
 	}
-	if l == nil {
-		return "repeat ledger read"
+	var pd differences
+	if p == nil {
+		pd.gaps = append(pd.gaps, "missing.progress")
+	} else {
+		pd = progressDifferences(want, reviewed.originalIntent, *p)
+		// Where the original reference is missing, progress and transaction
+		// evidence can still disagree. A known progress mismatch already
+		// has its own diagnostic and takes priority for the next read.
+		if strings.TrimSpace(want.database) == "" {
+			d.witness("ledger.database", p.database)
+		}
+		if strings.TrimSpace(want.principal) == "" {
+			d.witness("ledger.principal", p.principal)
+		}
+		if strings.TrimSpace(want.request) == "" {
+			d.witness("transaction.request", p.request)
+		}
+		if strings.TrimSpace(reviewed.originalIntent) == "" {
+			d.witness("attribution", p.intent)
+		}
+		if strings.TrimSpace(version) == "" || strings.TrimSpace(p.version) == "" {
+			pd.gaps = append(pd.gaps, "missing.version")
+		} else if p.version != version {
+			pd.gaps = append(pd.gaps, "stale.version")
+		}
+		pd.require(p.active, "terminal")
+		pd.require(p.completed == "maintenance", "phase.prefix")
+		pd.require(p.pending == "migration", "phase.pending")
+		pd.checkTakeover(*p, reviewed.attempt)
 	}
-	if !l.committed || l.originalIntent == "" {
-		return "read transaction attribution"
+	d.conflicts = append(d.conflicts, pd.conflicts...)
+	state := d.evidence(reviewed.binding(), h, proofs)
+	// A missing progress record cannot undo a verified transaction.
+	d.holds = append(d.holds, pd.gaps...)
+	d.holds = append(d.holds, pd.holds...)
+	r := report{request: want.request, attempt: reviewed.attempt, effect: reviewed.migration, state: state, reasons: d.reasons(),
+		authority: "held", references: "FMigration-v1", prohibited: "job,transaction,migration,progress,phase,ref,activate,publish"}
+	if h.reconstructed {
+		r.references += "/reconstructed"
 	}
-	if *l != reviewed || l.database != want.database {
-		return "compare ledger"
+	switch {
+	case len(pd.conflicts) > 0:
+		return r.answer("reconcile-conflict", "compare protected request", "")
+	case state == recovery.Conflicting:
+		return r.answer("reconcile-conflict", "compare ledger", "")
+	case len(d.gaps) > 0:
+		return r.answer("recover-evidence", "read transaction attribution", "")
+	case state == recovery.Inconclusive:
+		return r.answer("repeat-observation", "repeat ledger read", "")
+	case state == recovery.Missing:
+		if p != nil && !p.active {
+			return r.answer("hold", "compare protected request", "")
+		}
+		if h.unsent && h.writersExcluded {
+			return r.answer("review-before-execution", "review original release", "")
+		}
+		return r.answer("recover-evidence", "read commit history", "")
+	case len(pd.gaps) > 0:
+		return r.answer("recover-evidence", "read protected progress", "")
+	case !p.active || p.completed != "maintenance" || p.pending != "migration":
+		return r.answer("hold", "compare protected request", "")
+	case len(pd.holds) > 0:
+		return r.answer("reestablish-authority", "verify takeover", "")
+	default:
+		r.authority = "current"
+		return r.answer("propose-completion", "recheck active request, phase, ledger and fence", "propose migration completion for "+p.request+" at "+p.version)
 	}
-	if !p.approvedReplacement || !p.exclusive || !p.fenced || !p.workloadAccounted || !p.databaseClosed || !p.launchClosed || !p.activationClosed {
-		return "verify takeover"
+}
+
+func TestLostReplyMigrationEvidence(t *testing.T) {
+	want, pending, reviewed, original := migrationControl()
+	changed, partial := original, original
+	changed.attempt, partial.attempt = "attempt-b", ""
+	checks := historyChecks[ledger]{
+		read: func(h history, rows ...ledger) report {
+			return readMigration(want, reviewed, h, "rv-7", &pending, rows...)
+		},
+		original: original, changed: changed, partial: partial,
+		ack: recovery.Binding{RequestDigest: "request-a", Target: "db-a", Writer: "principal-a", UID: "migration-a", Attempt: "attempt-a"},
+		success: report{request: "request-a", attempt: "attempt-a", effect: "migration-a", state: recovery.Matching, authority: "current",
+			next: "recheck active request, phase, ledger and fence", recommendation: "propose-completion",
+			proposal: "propose migration completion for request-a at rv-7", references: "FMigration-v1",
+			prohibited: "job,transaction,migration,progress,phase,ref,activate,publish"},
+		repeat: "repeat ledger read", absence: "read commit history", review: "review original release", attribution: "read transaction attribution", conflict: "compare ledger",
 	}
-	return "propose migration completion for " + p.request + " at " + p.version
+	checks.run(t)
+	read := func(p *progress, l ledger) report { return readMigration(want, reviewed, history{}, "rv-7", p, l) }
+	t.Run("A05 incomplete release binding", func(t *testing.T) {
+		w := want
+		w.cluster = ""
+		checkDecision(t, readMigration(w, reviewed, history{negative: true}, "rv-7", nil), recovery.Inconclusive, "recover-evidence", "read transaction attribution", "absent,missing.cluster,missing.progress")
+	})
+	t.Run("A03 schema alone", func(t *testing.T) {
+		l := original
+		l.originalIntent = ""
+		checkDecision(t, read(&pending, l), recovery.Inconclusive, "recover-evidence", "read transaction attribution", "missing.attribution")
+	})
+	t.Run("A04 changed volume", func(t *testing.T) {
+		p := pending
+		p.walPVC = "wal-b"
+		checkDecision(t, read(&p, original), recovery.Conflicting, "reconcile-conflict", "compare protected request", "changed.walPVC")
+	})
+	t.Run("A08 database conflict and gaps", func(t *testing.T) {
+		p, l := pending, original
+		p.database, p.version = "db-b", ""
+		l.database, l.originalIntent = "db-b", ""
+		checkDecision(t, read(&p, original), recovery.Conflicting, "reconcile-conflict", "compare protected request", "changed.progress.database,missing.version")
+		checkDecision(t, read(&pending, l), recovery.Conflicting, "reconcile-conflict", "compare ledger", "changed.ledger.database,missing.attribution")
+		checkDecision(t, read(nil, l), recovery.Conflicting, "reconcile-conflict", "compare ledger", "changed.ledger.database,missing.attribution,missing.progress")
+		checkDecision(t, read(&p, l), recovery.Conflicting, "reconcile-conflict", "compare protected request", "changed.ledger.database,changed.progress.database,missing.attribution,missing.version")
+	})
+	t.Run("A08 disagreeing commits without retained attempt", func(t *testing.T) {
+		w := reviewed
+		w.attempt = ""
+		for _, batch := range [][]ledger{{original, changed}, {changed, original, changed}} {
+			checkDecision(t, readMigration(want, w, history{}, "rv-7", &pending, batch...), recovery.Conflicting, "reconcile-conflict", "compare ledger", "changed.attempt,missing.attempt")
+		}
+		for _, batch := range [][]ledger{{original}, {original, original}} {
+			checkDecision(t, readMigration(want, w, history{}, "rv-7", &pending, batch...), recovery.Inconclusive, "recover-evidence", "read transaction attribution", "missing.attempt")
+		}
+		if got := read(&pending, original); got != checks.success {
+			t.Fatal(got)
+		}
+	})
+	t.Run("A08 contradictory request and ledger without reviewed database", func(t *testing.T) {
+		w, l := reviewed, original
+		w.database, l.database = "", "db-b"
+		checkDecision(t, readMigration(want, w, history{}, "rv-7", &pending, l), recovery.Conflicting, "reconcile-conflict", "compare ledger", "changed.ledger.database,missing.ledger.database")
+		checkDecision(t, readMigration(want, w, history{}, "rv-7", &pending, original), recovery.Inconclusive, "recover-evidence", "read transaction attribution", "missing.ledger.database")
+	})
+	t.Run("A08 inconsistent protected and committed intent without retained intent", func(t *testing.T) {
+		w, l := reviewed, original
+		w.originalIntent, l.originalIntent = "", "intent-b"
+		checkDecision(t, readMigration(want, w, history{}, "rv-7", &pending, l), recovery.Conflicting, "reconcile-conflict", "compare ledger", "changed.attribution,missing.attribution,missing.intent")
+	})
+	t.Run("A08 reply contradicts release without reviewed database", func(t *testing.T) {
+		w, ack := reviewed, checks.ack
+		w.database, ack.Target = "", "db-b"
+		checkDecision(t, readMigration(want, w, history{ack: &ack}, "rv-7", &pending), recovery.Conflicting, "reconcile-conflict", "compare ledger", "ack-only,changed.ledger.database,interrupted,missing.ledger.database")
+	})
+	t.Run("A11 expired approval", func(t *testing.T) {
+		p := pending
+		p.approvedReplacement = false
+		checkDecision(t, read(&p, original), recovery.Matching, "reestablish-authority", "verify takeover", "stale.approval")
+	})
+	t.Run("A12 replacement preserves original", func(t *testing.T) {
+		p := pending
+		p.replacement = "attempt-c"
+		if got := read(&p, original); got != checks.success {
+			t.Fatal(got)
+		}
+		checkDecision(t, read(&p, changed), recovery.Conflicting, "reconcile-conflict", "compare ledger", "changed.attempt")
+	})
+	t.Run("A13 takeover incomplete", func(t *testing.T) {
+		p := pending
+		p.prepared, p.launchClosed = false, false
+		checkDecision(t, read(&p, original), recovery.Matching, "reestablish-authority", "verify takeover", "launch.open,prepared")
+	})
+	t.Run("A14 progress invalidation", func(t *testing.T) {
+		p := pending
+		p.version = "rv-8"
+		checkDecision(t, read(&p, original), recovery.Matching, "recover-evidence", "read protected progress", "stale.version")
+		checkDecision(t, read(nil, original), recovery.Matching, "recover-evidence", "read protected progress", "missing.progress")
+		p = pending
+		p.active = false
+		checkDecision(t, read(&p, original), recovery.Matching, "hold", "compare protected request", "terminal")
+		checkDecision(t, readMigration(want, reviewed, history{negative: true, unsent: true, writersExcluded: true}, "rv-7", &p), recovery.Missing, "hold", "compare protected request", "absent,terminal")
+		p = pending
+		p.request = "request-b"
+		checkDecision(t, read(&p, original), recovery.Conflicting, "reconcile-conflict", "compare protected request", "changed.request")
+	})
 }
