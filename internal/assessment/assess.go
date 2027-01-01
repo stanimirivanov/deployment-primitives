@@ -74,8 +74,17 @@ func (r Result) read(scope, recommendation string) Result {
 
 // Assess is deterministic, performs no I/O and retains no mutable input.
 func Assess(in Input) Result {
+	facts, refs := evidence(in)
+	return assess(in, recovery.CompareEvidence(in.Original, facts...), refs)
+}
+
+func assess(in Input, comparison recovery.Comparison, refs []string) Result {
 	reasons := make(map[string]bool)
-	state, gap := classify(in, reasons)
+	if !recognized(in, comparison, refs) {
+		reasons["unknown.comparison"] = true
+		comparison = recovery.Comparison{State: recovery.Inconclusive}
+	}
+	state, gap := classify(in, comparison, reasons)
 	if !in.Current {
 		reasons["missing.authority"] = true
 	}
@@ -93,6 +102,8 @@ func Assess(in Input) Result {
 	switch {
 	case state == recovery.Conflicting:
 		return r.read("identity", "reconcile-conflict")
+	case reasons["unknown.comparison"]:
+		return r.read("intent", "hold")
 	case gap:
 		return r.read("attribution", "recover-evidence")
 	case state == recovery.Inconclusive:
@@ -147,8 +158,9 @@ func checkProgress(in Input, reasons map[string]bool) {
 
 // The labels below are local to the offline assessment. They never serve
 // as provenance for a product report. Product callers supply their own refs.
-func classify(in Input, reasons map[string]bool) (recovery.EvidenceState, bool) {
+func evidence(in Input) ([]recovery.Evidence, []string) {
 	var facts []recovery.Evidence
+	var refs []string
 	add := func(kind recovery.EvidenceKind, ref string, binding recovery.Binding) {
 		fact, err := recovery.NewEvidence(kind, ref, binding)
 		if err != nil {
@@ -156,6 +168,7 @@ func classify(in Input, reasons map[string]bool) (recovery.EvidenceState, bool) 
 			fact = recovery.Evidence{}
 		}
 		facts = append(facts, fact)
+		refs = append(refs, ref)
 	}
 	if in.Accepted != nil {
 		add(recovery.Acknowledgement, "reply", *in.Accepted)
@@ -180,7 +193,41 @@ func classify(in Input, reasons map[string]bool) (recovery.EvidenceState, bool) 
 		add(recovery.NoDispatch, "unsent", recovery.Binding{})
 	}
 
-	result := recovery.CompareEvidence(in.Original, facts...)
+	slices.Sort(refs)
+	return facts, refs
+}
+
+// Recognize the complete decision before considering any proposal, including
+// a review of non-dispatch. The SDK owns comparison of the identifiers.
+func recognized(in Input, c recovery.Comparison, refs []string) bool {
+	if c.Original != in.Original || !slices.Equal(c.References, refs) {
+		return false
+	}
+	switch c.State {
+	case recovery.Matching:
+		if c.Next != recovery.ReadAuthority || len(c.Reasons) != 0 ||
+			in.Absent || in.Interrupted || in.NoDispatch || len(in.Observations) == 0 {
+			return false
+		}
+		for _, row := range in.Observations {
+			if !row.Verified {
+				return false
+			}
+		}
+		return true
+	case recovery.Missing:
+		return c.Next == recovery.ReadHistory && slices.Equal(c.Reasons, []recovery.Reason{"absent"}) &&
+			in.Absent && !in.Interrupted && !in.PreviouslyVerified && in.Accepted == nil && len(in.Observations) == 0
+	case recovery.Conflicting:
+		return c.Next == recovery.ReadIdentity && len(c.Reasons) > 0
+	case recovery.Inconclusive:
+		return (c.Next == recovery.ReadAttribution || c.Next == recovery.ReadObservation) && len(c.Reasons) > 0
+	default:
+		return false
+	}
+}
+
+func classify(in Input, result recovery.Comparison, reasons map[string]bool) (recovery.EvidenceState, bool) {
 	for _, reason := range result.Reasons {
 		reasons[string(reason)] = true
 	}
