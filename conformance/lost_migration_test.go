@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stanimirivanov/deployment-primitives/internal/assessment"
 	"github.com/stanimirivanov/deployment-primitives/recovery"
 )
 
@@ -200,53 +201,56 @@ func readMigration(want releaseIdentity, reviewed ledger, h history, version str
 		if strings.TrimSpace(reviewed.originalIntent) == "" {
 			d.witness("attribution", p.intent)
 		}
-		if strings.TrimSpace(version) == "" || strings.TrimSpace(p.version) == "" {
-			pd.gaps = append(pd.gaps, "missing.version")
-		} else if p.version != version {
-			pd.gaps = append(pd.gaps, "stale.version")
-		}
 		pd.require(p.active, "terminal")
 		pd.require(p.completed == "maintenance", "phase.prefix")
 		pd.require(p.pending == "migration", "phase.pending")
 		pd.checkTakeover(*p, reviewed.attempt)
 	}
 	d.conflicts = append(d.conflicts, pd.conflicts...)
-	state := d.evidence(reviewed.binding(), h, proofs)
-	// A missing progress record cannot undo a verified transaction.
+	original := reviewed.binding()
+	// Keep the protected release request even when the ledger contradicts it.
+	original.RequestDigest = want.request
+	in := d.input(original, h, proofs)
+	in.Mode = assessment.Completion
+	in.ReviewedVersion = version
+	in.Current = p != nil && len(pd.holds) == 0
+	if p != nil {
+		in.Progress = &assessment.Progress{RequestDigest: p.request, Version: p.version, Incomplete: len(pd.gaps) > 0,
+			Pending: p.completed == "maintenance" && p.pending == "migration", Terminal: !p.active}
+	}
 	d.holds = append(d.holds, pd.gaps...)
 	d.holds = append(d.holds, pd.holds...)
-	r := report{request: want.request, attempt: reviewed.attempt, effect: reviewed.migration, state: state, reasons: d.reasons(),
-		authority: "held", references: "FMigration-v1", prohibited: "job,transaction,migration,progress,phase,ref,activate,publish"}
-	if h.reconstructed {
-		r.references += "/reconstructed"
-	}
-	switch {
-	case len(pd.conflicts) > 0:
-		return r.answer("reconcile-conflict", "compare protected request", "")
-	case state == recovery.Conflicting:
-		return r.answer("reconcile-conflict", "compare ledger", "")
-	case len(d.gaps) > 0:
-		return r.answer("recover-evidence", "read transaction attribution", "")
-	case state == recovery.Inconclusive:
-		return r.answer("repeat-observation", "repeat ledger read", "")
-	case state == recovery.Missing:
-		if p != nil && !p.active {
-			return r.answer("hold", "compare protected request", "")
+	a := assessment.Assess(in)
+	r := d.transcript(a, h, "FMigration-v1", "job,transaction,migration,progress,phase,ref,activate,publish")
+	switch a.Next.Scope {
+	case "identity":
+		r.next = "compare ledger"
+		if len(pd.conflicts) > 0 {
+			r.next = "compare protected request"
 		}
-		if h.unsent && h.writersExcluded {
-			return r.answer("review-before-execution", "review original release", "")
+	case "attribution":
+		r.next = "read transaction attribution"
+	case "observation":
+		r.next = "repeat ledger read"
+	case "dispatch":
+		r.next = "review original release"
+	case "history":
+		r.next = "read commit history"
+	case "authority":
+		r.next = "verify takeover"
+	case "progress":
+		switch a.Recommendation {
+		case "recover-evidence":
+			r.next = "read protected progress"
+		case "hold":
+			r.next = "compare protected request"
+		case "propose-completion":
+			r.authority = "current"
+			r.next = "recheck active request, phase, ledger and fence"
+			r.proposal = "propose migration completion for " + a.Original.RequestDigest + " at " + a.Version
 		}
-		return r.answer("recover-evidence", "read commit history", "")
-	case len(pd.gaps) > 0:
-		return r.answer("recover-evidence", "read protected progress", "")
-	case !p.active || p.completed != "maintenance" || p.pending != "migration":
-		return r.answer("hold", "compare protected request", "")
-	case len(pd.holds) > 0:
-		return r.answer("reestablish-authority", "verify takeover", "")
-	default:
-		r.authority = "current"
-		return r.answer("propose-completion", "recheck active request, phase, ledger and fence", "propose migration completion for "+p.request+" at "+p.version)
 	}
+	return r
 }
 
 func TestLostReplyMigrationEvidence(t *testing.T) {

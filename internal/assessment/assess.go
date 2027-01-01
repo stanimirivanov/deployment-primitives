@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/stanimirivanov/deployment-primitives/effects"
+	"github.com/stanimirivanov/deployment-primitives/identity"
 	"github.com/stanimirivanov/deployment-primitives/recovery"
 )
 
@@ -22,14 +23,15 @@ const (
 // Progress is a protected snapshot. Pending means the active request still
 // awaits this exact original effect, with its prerequisites verified.
 type Progress struct {
-	RequestDigest, Version string
-	Pending, Terminal      bool
+	RequestDigest, Version        string
+	Pending, Terminal, Incomplete bool
 }
 
 // Input contains independent, validated facts. Current is the caller's
 // positive finding about current approval and exclusion of other writers.
 // Absent requires a completed authoritative negative observation. With no
 // proofs, a missing or interrupted observation is never evidence of absence.
+// If both flags are set, a separate read was interrupted.
 // NoDispatch and WritersExcluded are separate, affirmative findings.
 type Input struct {
 	Original                                recovery.Binding
@@ -99,7 +101,7 @@ func Assess(in Input) Result {
 		return r.read("intent", "hold")
 	case reasons["terminal"] || reasons["not-pending"]:
 		return r.read("progress", "hold")
-	case reasons["missing.progress"] || reasons["missing.progress-request"] || reasons["missing.version"] || reasons["stale.version"]:
+	case reasons["missing.progress"] || reasons["incomplete.progress"] || reasons["missing.progress-request"] || reasons["missing.version"] || reasons["stale.version"]:
 		return r.read("progress", "recover-evidence")
 	case !in.Current:
 		return r.read("authority", "reestablish-authority")
@@ -117,6 +119,9 @@ func checkProgress(in Input, reasons map[string]bool) {
 		reasons["missing.progress"] = true
 		return
 	}
+	if p.Incomplete {
+		reasons["incomplete.progress"] = true
+	}
 	if strings.TrimSpace(p.RequestDigest) == "" {
 		reasons["missing.progress-request"] = true
 	}
@@ -132,46 +137,57 @@ func checkProgress(in Input, reasons map[string]bool) {
 	}
 }
 
-// Classify each proof against the untouched intent and acknowledgement.
-// Classify accepts a single proof, so also compare known fields across
-// proofs. A witness can contradict another witness but never replace intent.
-func classify(in Input, reasons map[string]bool) (recovery.EvidenceState, bool) {
-	known := make(map[string]string)
-	conflict, gap := in.Conflict, in.AttributionGap
-	if conflict {
-		reasons["native.conflict"] = true
+// A field can contradict an earlier witness even when absent from intent.
+// Never fill the original binding with an observed value.
+type witnesses struct {
+	known         map[string]string
+	reasons       map[string]bool
+	conflict, gap bool
+}
+
+func (w *witnesses) observe(b recovery.Binding) map[string]string {
+	fields := map[string]string{
+		"request": b.RequestDigest, "target": b.Target, "writer": b.Writer,
+		"uid": b.UID, "attempt": b.Attempt,
 	}
-	if gap {
-		reasons["missing.attribution"] = true
-	}
-	observe := func(field, value string) {
+	for field, value := range fields {
 		if strings.TrimSpace(value) == "" {
-			reasons["missing."+field] = true
-			gap = true
-		} else if prior, ok := known[field]; ok && prior != value {
-			reasons["changed."+field] = true
-			conflict = true
+			w.reasons["missing."+field] = true
+			w.gap = true
+		} else if prior, ok := w.known[field]; ok && prior != value {
+			w.reasons["changed."+field] = true
+			w.conflict = true
 		} else {
-			known[field] = value
+			w.known[field] = value
 		}
 	}
-	record := func(b recovery.Binding) {
-		observe("request", b.RequestDigest)
-		observe("target", b.Target)
-		observe("writer", b.Writer)
-		observe("uid", b.UID)
-		observe("attempt", b.Attempt)
+	return fields
+}
+
+// Classify each proof against the untouched intent and acknowledgement.
+// Additional observations and product findings can only restrict a match.
+func classify(in Input, reasons map[string]bool) (recovery.EvidenceState, bool) {
+	w := witnesses{known: make(map[string]string), reasons: reasons, conflict: in.Conflict, gap: in.AttributionGap}
+	if in.Conflict {
+		reasons["native.conflict"] = true
 	}
-	record(in.Original)
+	if in.AttributionGap {
+		reasons["missing.attribution"] = true
+	}
+	w.observe(in.Original)
+	var accepted map[string]string
 	if in.Accepted != nil {
-		record(*in.Accepted)
+		accepted = w.observe(*in.Accepted)
+		if identity.Match(accepted, accepted) == identity.Missing {
+			reasons["missing.ack"] = true
+		}
 	}
 	interrupted := in.Interrupted || (len(in.Proofs) == 0 && !in.Absent)
 	obs := recovery.Observations{Accepted: in.Accepted, Interrupted: interrupted}
 	state := recovery.Classify(in.Original, obs)
 	if state == recovery.Conflicting {
 		reasons["changed.ack"] = true
-		conflict = true
+		w.conflict = true
 	}
 	if interrupted {
 		reasons["interrupted"] = true
@@ -179,36 +195,37 @@ func classify(in Input, reasons map[string]bool) (recovery.EvidenceState, bool) 
 	if len(in.Proofs) == 0 && in.Accepted != nil {
 		reasons["ack-only"] = true
 	}
-	if in.Absent && !in.Interrupted {
+	if in.Absent {
 		reasons["absent"] = true
 		if in.PreviouslyVerified || len(in.Proofs) != 0 {
-			conflict = true
+			w.conflict = true
 			reasons["changed.existence"] = true
 		}
 	}
 	if in.NoDispatch && (in.PreviouslyVerified || len(in.Proofs) != 0 || in.Accepted != nil) {
-		conflict = true
+		w.conflict = true
 		reasons["changed.dispatch"] = true
 	}
 	incomplete := false
 	for i := range in.Proofs {
-		record(in.Proofs[i])
+		fields := w.observe(in.Proofs[i])
 		obs.Proof = &in.Proofs[i]
 		state = recovery.Classify(in.Original, obs)
-		conflict = conflict || state == recovery.Conflicting
+		w.conflict = w.conflict || state == recovery.Conflicting
 		incomplete = incomplete || state == recovery.Inconclusive
-		if in.Accepted != nil && recovery.Classify(*in.Accepted, recovery.Observations{Proof: obs.Proof}) == recovery.Conflicting {
+		if accepted != nil && identity.Match(accepted, fields) == identity.Mismatch {
 			reasons["changed.binding"] = true
 		}
 	}
-	if in.Progress != nil && strings.TrimSpace(in.Progress.RequestDigest) != "" {
-		observe("request", in.Progress.RequestDigest)
+	if p := in.Progress; p != nil && strings.TrimSpace(p.RequestDigest) != "" && w.known["request"] != "" && p.RequestDigest != w.known["request"] {
+		w.conflict = true
+		reasons["changed.request"] = true
 	}
 	switch {
-	case conflict:
-		return recovery.Conflicting, gap
-	case gap || incomplete:
-		return recovery.Inconclusive, gap
+	case w.conflict:
+		return recovery.Conflicting, w.gap
+	case w.gap || incomplete:
+		return recovery.Inconclusive, w.gap
 	default:
 		return state, false
 	}

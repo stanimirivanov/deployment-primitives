@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stanimirivanov/deployment-primitives/internal/assessment"
 	"github.com/stanimirivanov/deployment-primitives/recovery"
 )
 
@@ -107,30 +108,31 @@ func readRoot(want rootIdentity, h history, observations ...rootObservation) rep
 		d.require(o.namespaces == 0, "namespaces")
 		d.require(!o.syncRequested, "sync")
 	}
-	state := d.evidence(want.binding(), h, proofs)
-	r := report{request: want.request, attempt: want.attempt, effect: want.uid, state: state, reasons: d.reasons(),
-		authority: "held", references: "PRoot-v1", prohibited: "create,adopt,replace,sync,grant,reserve,child,namespace,progress"}
-	if h.reconstructed {
-		r.references += "/reconstructed"
-	}
-	switch {
-	case state == recovery.Conflicting:
-		return r.answer("reconcile-conflict", "compare identity", "")
-	case len(d.gaps) > 0:
-		return r.answer("recover-evidence", "read attribution", "")
-	case state == recovery.Inconclusive:
-		return r.answer("repeat-observation", "repeat observer read", "")
-	case state == recovery.Missing:
-		if h.unsent && h.writersExcluded {
-			return r.answer("review-before-execution", "review original session", "")
+	in := d.input(want.binding(), h, proofs)
+	in.Mode = assessment.ResultOnly
+	in.Current = len(d.holds) == 0
+	a := assessment.Assess(in)
+	r := d.transcript(a, h, "PRoot-v1", "create,adopt,replace,sync,grant,reserve,child,namespace,progress")
+	switch a.Next.Scope {
+	case "identity":
+		r.next = "compare identity"
+	case "attribution":
+		r.next = "read attribution"
+	case "observation":
+		r.next = "repeat observer read"
+	case "dispatch":
+		r.next = "review original session"
+	case "history":
+		r.next = "read root history"
+	case "authority":
+		r.next = "review hold"
+		if a.Recommendation == "recover-original-result" {
+			r.authority = "current"
+			r.next = "recheck approval, guard, inventory and sync"
+			r.proposal = "recover " + a.Original.UID + ", submission none, sync held"
 		}
-		return r.answer("recover-evidence", "read root history", "")
-	case len(d.holds) > 0:
-		return r.answer("reestablish-authority", "review hold", "")
-	default:
-		r.authority = "current"
-		return r.answer("recover-original-result", "recheck approval, guard, inventory and sync", "recover "+want.uid+", submission none, sync held")
 	}
+	return r
 }
 
 func TestLostReplyRootEvidence(t *testing.T) {

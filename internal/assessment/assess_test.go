@@ -135,3 +135,65 @@ func TestInterruptedAndAbsent(t *testing.T) {
 		})
 	}
 }
+
+func TestPreserveContradictionsAcrossInterruptions(t *testing.T) {
+	in := control()
+	// A completed negative is independently supplied. A separate interrupted
+	// observation cannot erase its contradiction with the verified effect.
+	in.Absent = true
+	in.Interrupted = true
+	in.Current = false
+	in.Progress.Incomplete = true
+	in.Progress.Version = "rv-8"
+	got := assessment.Assess(in)
+	reasons := []string{"absent", "changed.existence", "incomplete.progress", "interrupted", "missing.authority", "stale.version"}
+	if got.State != recovery.Conflicting || got.Recommendation != "reconcile-conflict" || !slices.Equal(got.Reasons, reasons) || got.Version != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestReplyAndRestoration(t *testing.T) {
+	in := control()
+	good := assessment.Assess(in)
+	ack := in.Proofs[0]
+	in.Accepted = &ack
+	if !reflect.DeepEqual(good, assessment.Assess(in)) {
+		t.Fatal("lost reply changed independently verified result")
+	}
+	ack.Writer = "writer-b"
+	ack.UID = ""
+	before := ack
+	got := assessment.Assess(in)
+	if got.State != recovery.Conflicting || !slices.Equal(got.Reasons, []string{"changed.ack", "changed.binding", "changed.writer", "missing.ack", "missing.uid"}) || got.Version != "" {
+		t.Fatal(got)
+	}
+	got.Reasons[0] = "mutated"
+	if before != ack || assessment.Assess(in).Reasons[0] != "changed.ack" {
+		t.Fatal("shared input or output storage")
+	}
+	ack = in.Proofs[0]
+	if !reflect.DeepEqual(good, assessment.Assess(in)) {
+		t.Fatal("restoration failed")
+	}
+}
+
+func TestFailClosed(t *testing.T) {
+	for _, in := range []assessment.Input{{}, {Mode: assessment.Completion}, {Mode: assessment.ResultOnly}} {
+		got := assessment.Assess(in)
+		if got.State != recovery.Inconclusive || got.Next.Kind != effects.Read || got.Recommendation != "recover-evidence" || got.Version != "" {
+			t.Fatal(got)
+		}
+	}
+	in := control()
+	in.Progress.Terminal = true
+	in.Proofs = nil
+	in.Absent, in.NoDispatch, in.WritersExcluded = true, true, true
+	if got := assessment.Assess(in); got.Recommendation != "hold" || got.Version != "" {
+		t.Fatal(got)
+	}
+	in = control()
+	in.Progress.Incomplete = true
+	if got := assessment.Assess(in); got.Recommendation != "recover-evidence" || got.Version != "" || got.State != recovery.Matching {
+		t.Fatal(got)
+	}
+}
