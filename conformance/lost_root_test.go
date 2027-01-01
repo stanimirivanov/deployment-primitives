@@ -1,11 +1,15 @@
 package conformance_test
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stanimirivanov/deployment-primitives/recovery"
+)
 
 // Synthetic projections of the approved preview, independent UID witness
 // and observer readback. The observer never supplies its own expected UID.
 type rootIdentity struct {
-	cluster, project, guard, descriptor, diff, name, spec, creator, uid string
+	cluster, project, guard, descriptor, diff, name, spec, creator, uid, request, attempt, send string
 }
 type rootObservation struct {
 	rootIdentity
@@ -15,12 +19,17 @@ type rootObservation struct {
 	syncRequested                                                  bool
 }
 
-func TestLostReplyPerfeng(t *testing.T) {
-	approved := rootIdentity{"cluster-a", "project-a", "guard-a", "release-a", "preview-a", "checkout", "spec-a", "creator-a", "root-a"}
+func rootControl() (rootIdentity, rootObservation) {
+	approved := rootIdentity{"cluster-a", "project-a", "guard-a", "release-a", "preview-a", "checkout", "spec-a", "creator-a", "root-a", "request-a", "attempt-a", "send-a"}
 	original := rootObservation{
-		rootIdentity: rootIdentity{"cluster-a", "project-a", "guard-a", "release-a", "preview-a", "checkout", "spec-a", "creator-a", "root-a"},
+		rootIdentity: rootIdentity{"cluster-a", "project-a", "guard-a", "release-a", "preview-a", "checkout", "spec-a", "creator-a", "root-a", "request-a", "attempt-a", "send-a"},
 		ownerUID:     "creator-a", currentApproval: true, continuousGuard: true, cleanMetadata: true, inventoryRead: true,
 	}
+	return approved, original
+}
+
+func TestLostReplyPerfeng(t *testing.T) {
+	approved, original := rootControl()
 	for _, tc := range []struct {
 		name   string
 		change func(*rootObservation)
@@ -35,6 +44,7 @@ func TestLostReplyPerfeng(t *testing.T) {
 		{"foreign owner", func(o *rootObservation) { o.ownerUID = "creator-b" }, "compare identity"},
 		{"same name and spec", func(o *rootObservation) { o.ownerUID = "" }, "read attribution"},
 		{"missing UID", func(o *rootObservation) { o.uid = "" }, "read attribution"},
+		{"A05 missing original attempt", func(o *rootObservation) { o.attempt = "" }, "read attribution"},
 		{"preview", func(o *rootObservation) { o.diff = "preview-b" }, "compare identity"},
 		{"withdrawn", func(o *rootObservation) { o.currentApproval = false }, "review hold"},
 		{"guard gap", func(o *rootObservation) { o.continuousGuard = false }, "review hold"},
@@ -48,22 +58,15 @@ func TestLostReplyPerfeng(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			observed := original
 			tc.change(&observed)
-			if got := readRoot(approved, &observed); got != tc.want {
-				t.Fatalf("got %q, want %q", got, tc.want)
+			got := checkReads(t, func(obs ...rootObservation) report { return readRoot(approved, history{}, obs...) }, observed)
+			if got.next != tc.want && got.proposal != tc.want {
+				t.Fatalf("got %+v, want %q", got, tc.want)
 			}
 		})
 	}
-	if got := readRoot(approved, nil); got != "repeat observer read" {
-		t.Fatal(got)
-	}
-	approved.uid = ""
-	if got := readRoot(approved, &original); got != "read attribution" {
-		t.Fatal(got)
-	}
 }
 
-func rootDifferences(want rootIdentity, o rootObservation) differences {
-	var d differences
+func (d *differences) rootDifferences(want rootIdentity, o rootObservation) {
 	d.compare("cluster", want.cluster, o.cluster)
 	d.compare("project", want.project, o.project)
 	d.compare("guard", want.guard, o.guard)
@@ -73,23 +76,98 @@ func rootDifferences(want rootIdentity, o rootObservation) differences {
 	d.compare("spec", want.spec, o.spec)
 	d.compare("creator", want.creator, o.creator)
 	d.compare("uid", want.uid, o.uid)
+	d.compare("request", want.request, o.request)
+	d.compare("attempt", want.attempt, o.attempt)
+	d.compare("send", want.send, o.send)
 	d.compare("owner", want.creator, o.ownerUID)
-	return d
 }
 
-func readRoot(want rootIdentity, o *rootObservation) string {
-	if o == nil {
-		return "repeat observer read"
+func (i rootIdentity) binding() recovery.Binding {
+	return recovery.Binding{RequestDigest: i.request, Target: i.cluster, Writer: i.creator, UID: i.uid, Attempt: i.attempt}
+}
+
+func readRoot(want rootIdentity, h history, observations ...rootObservation) report {
+	var d differences
+	// A negative read still needs a complete, independently retained binding.
+	d.rootDifferences(want, rootObservation{rootIdentity: want, ownerUID: want.creator})
+	var proofs []recovery.Binding
+	for _, o := range observations {
+		d.rootDifferences(want, o)
+		proofs = append(proofs, o.binding())
+		d.require(o.currentApproval, "stale.approval")
+		d.require(o.continuousGuard, "guard.gap")
+		d.require(o.cleanMetadata, "metadata")
+		d.require(o.inventoryRead, "inventory")
+		d.require(o.children == 0, "children")
+		d.require(o.namespaces == 0, "namespaces")
+		d.require(!o.syncRequested, "sync")
 	}
-	d := rootDifferences(want, *o)
-	if len(d.conflicts) > 0 {
-		return "compare identity"
+	state := d.evidence(want.binding(), h, proofs)
+	r := report{request: want.request, attempt: want.attempt, effect: want.uid, state: state, reasons: d.reasons(),
+		authority: "held", references: "PRoot-v1", prohibited: "create,adopt,replace,sync,grant,reserve,child,namespace,progress"}
+	if h.reconstructed {
+		r.references += "/reconstructed"
 	}
-	if len(d.gaps) > 0 {
-		return "read attribution"
+	switch {
+	case state == recovery.Conflicting:
+		return r.answer("reconcile-conflict", "compare identity", "")
+	case len(d.gaps) > 0:
+		return r.answer("recover-evidence", "read attribution", "")
+	case state == recovery.Inconclusive:
+		return r.answer("repeat-observation", "repeat observer read", "")
+	case state == recovery.Missing:
+		if h.unsent && h.writersExcluded {
+			return r.answer("review-before-execution", "review original session", "")
+		}
+		return r.answer("recover-evidence", "read root history", "")
+	case len(d.holds) > 0:
+		return r.answer("reestablish-authority", "review hold", "")
+	default:
+		r.authority = "current"
+		return r.answer("recover-original-result", "recheck approval, guard, inventory and sync", "recover "+want.uid+", submission none, sync held")
 	}
-	if !o.currentApproval || !o.continuousGuard || !o.cleanMetadata || !o.inventoryRead || o.children != 0 || o.namespaces != 0 || o.syncRequested {
-		return "review hold"
+}
+
+func TestLostReplyRootEvidence(t *testing.T) {
+	want, original := rootControl()
+	changed, partial := original, original
+	changed.attempt, partial.attempt = "attempt-b", ""
+	checks := historyChecks[rootObservation]{
+		read:     func(h history, obs ...rootObservation) report { return readRoot(want, h, obs...) },
+		original: original, changed: changed, partial: partial,
+		ack: recovery.Binding{RequestDigest: "request-a", Target: "cluster-a", Writer: "creator-a", UID: "root-a", Attempt: "attempt-a"},
+		success: report{request: "request-a", attempt: "attempt-a", effect: "root-a", state: recovery.Matching, authority: "current",
+			next: "recheck approval, guard, inventory and sync", recommendation: "recover-original-result",
+			proposal: "recover root-a, submission none, sync held", references: "PRoot-v1",
+			prohibited: "create,adopt,replace,sync,grant,reserve,child,namespace,progress"},
+		repeat: "repeat observer read", absence: "read root history", review: "review original session", attribution: "read attribution", conflict: "compare identity",
 	}
-	return "recover " + o.uid + ", submission none, sync held"
+	checks.run(t)
+	t.Run("A03 missing independent witness", func(t *testing.T) {
+		w := want
+		w.uid = ""
+		checkDecision(t, readRoot(w, history{}, original), recovery.Inconclusive, "recover-evidence", "read attribution", "missing.uid")
+	})
+	t.Run("A04 replaced root", func(t *testing.T) {
+		o := original
+		o.uid = "root-b"
+		checkDecision(t, readRoot(want, history{}, o), recovery.Conflicting, "reconcile-conflict", "compare identity", "changed.uid")
+	})
+	t.Run("A08 changed root and missing owner", func(t *testing.T) {
+		o := original
+		o.uid, o.ownerUID = "root-b", ""
+		checkDecision(t, readRoot(want, history{}, o), recovery.Conflicting, "reconcile-conflict", "compare identity", "changed.uid,missing.owner")
+	})
+	t.Run("A11 expired approval", func(t *testing.T) {
+		o := original
+		o.currentApproval = false
+		checkDecision(t, readRoot(want, history{}, o), recovery.Matching, "reestablish-authority", "review hold", "stale.approval")
+	})
+	t.Run("A12 cannot inherit original attribution", func(t *testing.T) {
+		got := readRoot(want, history{}, changed)
+		checkDecision(t, got, recovery.Conflicting, "reconcile-conflict", "compare identity", "changed.attempt")
+		if got.attempt != "attempt-a" {
+			t.Fatal(got)
+		}
+	})
 }
